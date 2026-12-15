@@ -53,5 +53,22 @@ def test_shell_cmd_import_error_emits_tui_not_available_exit_2(monkeypatch) -> N
     assert payload["meta"]["command"] == "shell"
 
 
+def test_shell_cmd_non_import_error_propagates(monkeypatch) -> None:
+    """Regression for #120: real bugs during TUI import must not be masked as missing extra."""
+    real_import = builtins.__import__
+
+    def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
+        if name == "anki_cli.tui.repl":
+            raise RuntimeError("boom during import")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    runner = CliRunner()
+    result = runner.invoke(shell_cmd, [], obj=_base_obj())
+
+    assert isinstance(result.exception, RuntimeError)
+
+
 def test_shell_command_registered() -> None:
     assert get_command("shell") is not None

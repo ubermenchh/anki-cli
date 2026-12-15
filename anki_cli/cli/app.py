@@ -331,7 +331,7 @@ def main(
     if ctx.invoked_subcommand is None:
         try:
             from anki_cli.tui.repl import run_repl
-
-            run_repl(ctx.obj)
         except ImportError:
             click.echo(ctx.get_help())
+        else:
+            run_repl(ctx.obj)

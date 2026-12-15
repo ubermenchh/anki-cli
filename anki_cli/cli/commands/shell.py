@@ -8,7 +8,7 @@ def shell_cmd(cmd: CommandContext) -> None:
     """Launch interactive shell (REPL)."""
     try:
         from anki_cli.tui.repl import run_repl
-    except Exception as exc:  # same TUI_NOT_AVAILABLE path as browse/review:start
+    except ImportError as exc:  # same TUI_NOT_AVAILABLE path as browse/review:start
         raise cmd.fail(
             "TUI_NOT_AVAILABLE",
             f"prompt_toolkit is not installed: {exc}",

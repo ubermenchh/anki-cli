@@ -161,7 +161,7 @@ def review_start_cmd(cmd: CommandContext, deck: str | None) -> None:
     """Start an interactive review session (TUI)."""
     try:
         from anki_cli.tui.review_app import ReviewApp
-    except Exception as exc:
+    except ImportError as exc:
         raise cmd.fail(
             "TUI_NOT_AVAILABLE",
             f"Textual is not installed/available: {exc}",

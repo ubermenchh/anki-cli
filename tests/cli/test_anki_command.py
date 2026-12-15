@@ -169,6 +169,32 @@ def test_error_table_maps_by_mro_most_specific_first(backend: _Backend) -> None:
     assert _err(result)["error"]["code"] == "BACKEND_OPERATION_FAILED"
 
 
+@pytest.mark.parametrize("exc", [KeyError("missing_field"), IndexError("out of range")])
+def test_lookup_error_table_does_not_swallow_key_or_index_errors(
+    backend: _Backend,
+    exc: LookupError,
+) -> None:
+    """Regression for #120: KeyError/IndexError bugs must escape as INTERNAL_ERROR."""
+
+    def body(cmd: CommandContext) -> dict[str, Any]:
+        raise exc
+
+    table = {LookupError: ("ENTITY_NOT_FOUND", 4)}
+    result = CliRunner().invoke(_make("probe", body, errors=table), [], obj=_obj())
+    assert result.exception is exc
+    assert result.stderr == ""
+
+
+def test_explicit_key_error_entry_in_table_still_maps(backend: _Backend) -> None:
+    def body(cmd: CommandContext) -> dict[str, Any]:
+        raise KeyError("explicit")
+
+    table = {KeyError: ("INVALID_INPUT", 2), LookupError: ("ENTITY_NOT_FOUND", 4)}
+    result = CliRunner().invoke(_make("probe", body, errors=table), [], obj=_obj())
+    assert result.exit_code == 2
+    assert _err(result)["error"]["code"] == "INVALID_INPUT"
+
+
 def test_unmapped_exception_escapes_for_the_entry_point_to_render(backend: _Backend) -> None:
     def body(cmd: CommandContext) -> dict[str, Any]:
         cmd.backend.hello()  # open the session first

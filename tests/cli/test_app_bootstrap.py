@@ -646,6 +646,39 @@ def test_no_subcommand_import_error_falls_back_to_help(monkeypatch) -> None:
     assert "--backend" in result.output
 
 
+def test_no_subcommand_runtime_import_error_inside_repl_not_swallowed(monkeypatch) -> None:
+    """Regression for #120: ImportError raised inside run_repl() must not print --help."""
+    monkeypatch.setattr(
+        app_mod,
+        "resolve_runtime_config",
+        lambda **kwargs: _runtime(backend="direct", output_format="json", no_color=True),
+    )
+    monkeypatch.setattr(
+        app_mod,
+        "detect_backend",
+        lambda **kwargs: DetectionResult(
+            backend="direct",
+            collection_path=Path("/tmp/detected.db"),
+            reason="forced",
+        ),
+    )
+
+    fake_repl = types.ModuleType("anki_cli.tui.repl")
+
+    def boom_repl(obj: dict[str, Any]) -> None:
+        raise ImportError("runtime import boom")
+
+    fake_repl.run_repl = boom_repl  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "anki_cli.tui.repl", fake_repl)
+
+    result = CliRunner().invoke(app_mod.main, ["--format", "json"])
+
+    payload = _error_payload(result)
+    assert result.exit_code == 1
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+    assert "runtime import boom" in payload["error"]["message"]
+
+
 def test_option_values_containing_equals_reach_the_subcommand_intact(monkeypatch) -> None:
     """Regression for #25: `--query "prop:lapses=0"` used to be rewritten to
     `--query --prop:lapses 0` by the key=value sugar. key=value sugar itself
