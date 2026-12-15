@@ -11,7 +11,7 @@ from anki_cli.backends.factory import (
     backend_session_from_context,
     create_backend_from_context,
 )
-from anki_cli.models.config import AppConfig
+from anki_cli.models.config import AppConfig, BackendConfig
 
 
 def test_create_backend_unknown_backend_raises() -> None:
@@ -90,8 +90,7 @@ def test_create_backend_ankiconnect_reads_url_from_app_config(
 
     monkeypatch.setattr(factory_mod, "AnkiConnectBackend", DummyBackend)
 
-    app_config = AppConfig()
-    app_config.backend.ankiconnect_url = "http://127.0.0.1:9999"
+    app_config = AppConfig(backend=BackendConfig(ankiconnect_url="http://127.0.0.1:9999"))
 
     create_backend_from_context(
         {

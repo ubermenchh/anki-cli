@@ -10,8 +10,8 @@ from click.testing import CliRunner
 import anki_cli.cli.commands.config as config_cmd_mod
 from anki_cli.cli.commands.config import config_cmd, config_path_cmd, config_set_cmd
 from anki_cli.cli.dispatcher import get_command
-from anki_cli.config_runtime import ConfigError, LoadedConfig
-from anki_cli.models.config import AppConfig
+from anki_cli.config_runtime import ConfigError, LoadedConfig, default_config_path
+from anki_cli.models.config import AppConfig, BackendConfig, DisplayConfig
 
 
 def _base_obj(**overrides: Any) -> dict[str, Any]:
@@ -57,9 +57,10 @@ def _invoke_error_json(
 
 
 def test_config_cmd_emits_effective_and_app_config() -> None:
-    app = AppConfig()
-    app.backend.prefer = "direct"
-    app.display.default_output = "csv"
+    app = AppConfig(
+        backend=BackendConfig(prefer="direct"),
+        display=DisplayConfig(default_output="csv"),
+    )
 
     obj = _base_obj(
         app_config=app,
@@ -107,7 +108,13 @@ def test_config_cmd_table_mode_smoke() -> None:
     assert "effective" in result.output.lower()
 
 
-def test_config_path_cmd_uses_context_paths() -> None:
+def test_config_path_cmd_uses_context_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    profiles_root = tmp_path / "Anki2"
+    monkeypatch.setattr(config_cmd_mod, "_anki_data_roots", lambda: [profiles_root])
+
     obj = _base_obj(
         collection_path=Path("/tmp/collection.db"),
         config_path=Path("/tmp/config.toml"),
@@ -119,9 +126,22 @@ def test_config_path_cmd_uses_context_paths() -> None:
     assert payload["meta"]["command"] == "config:path"
     assert data["collection"] == "/tmp/collection.db"
     assert data["config"] == "/tmp/config.toml"
-    assert data["anki_profiles"] == str(Path("~/.local/share/Anki2").expanduser())
+    assert data["anki_profiles"] == str(profiles_root)
     assert "backups" not in data
     assert "standalone_default" not in data
+
+
+def test_config_path_cmd_prefers_existing_anki_data_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing-anki2"
+    existing = tmp_path / "flatpak-anki2"
+    existing.mkdir()
+    monkeypatch.setattr(config_cmd_mod, "_anki_data_roots", lambda: [missing, existing])
+
+    payload = _invoke_success_json(config_path_cmd, obj=_base_obj())
+    assert payload["data"]["anki_profiles"] == str(existing)
 
 
 def test_config_path_cmd_defaults_when_paths_absent() -> None:
@@ -131,7 +151,7 @@ def test_config_path_cmd_defaults_when_paths_absent() -> None:
     data = payload["data"]
 
     assert data["collection"] == "(auto)"
-    assert data["config"] == str(Path("~/.config/anki-cli/config.toml").expanduser())
+    assert data["config"] == str(default_config_path())
 
 
 def test_config_set_cmd_success(monkeypatch: pytest.MonkeyPatch) -> None:

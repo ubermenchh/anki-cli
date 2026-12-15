@@ -5,10 +5,22 @@ from typing import Any
 
 import click
 
+from anki_cli.backends.detect import _anki_data_roots
 from anki_cli.cli.dispatcher import register_command
 from anki_cli.cli.formatter import formatter_from_ctx
-from anki_cli.config_runtime import ConfigError, set_config_value
+from anki_cli.config_runtime import ConfigError, default_config_path, set_config_value
 from anki_cli.models.config import AppConfig
+
+
+def _default_anki_profiles_path() -> Path:
+    roots = _anki_data_roots()
+    for root in roots:
+        try:
+            if root.exists():
+                return root
+        except OSError:
+            continue
+    return roots[0] if roots else Path("~/.local/share/Anki2").expanduser()
 
 
 @click.command("config")
@@ -51,8 +63,8 @@ def config_path_cmd(ctx: click.Context) -> None:
     obj: dict[str, Any] = ctx.obj or {}
 
     col_path = obj.get("collection_path")
-    config_path = obj.get("config_path") or Path("~/.config/anki-cli/config.toml").expanduser()
-    anki_profiles = Path("~/.local/share/Anki2").expanduser()
+    config_path = obj.get("config_path") or default_config_path()
+    anki_profiles = _default_anki_profiles_path()
 
     formatter = formatter_from_ctx(ctx)
     formatter.emit_success(

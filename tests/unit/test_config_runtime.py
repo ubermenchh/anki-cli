@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import stat
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -9,11 +13,12 @@ import anki_cli.config_runtime as config_runtime
 from anki_cli.config_runtime import (
     ConfigError,
     LoadedConfig,
+    default_config_path,
     load_app_config,
     resolve_runtime_config,
     set_config_value,
 )
-from anki_cli.models.config import AppConfig
+from anki_cli.models.config import AppConfig, BackendConfig, CollectionConfig, DisplayConfig
 
 
 def _loaded_config(
@@ -25,11 +30,11 @@ def _loaded_config(
     file_data: dict[str, object] | None = None,
     config_path: Path | None = None,
 ) -> LoadedConfig:
-    app = AppConfig()
-    app.backend.prefer = prefer
-    app.display.default_output = output
-    app.display.color = color
-    app.collection.path = collection_path
+    app = AppConfig(
+        collection=CollectionConfig(path=collection_path),
+        backend=BackendConfig(prefer=prefer),  # type: ignore[arg-type]
+        display=DisplayConfig(default_output=output, color=color),  # type: ignore[arg-type]
+    )
 
     return LoadedConfig(
         app=app,
@@ -508,3 +513,111 @@ def test_load_app_config_invalid_toml_raises(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="Failed reading config file"):
         load_app_config(config_path=config_path)
+
+
+def test_load_app_config_wraps_permission_error_on_exists(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Regression for #119: PermissionError from Path.exists() must raise ConfigError."""
+    config_path = tmp_path / "config.toml"
+
+    def deny_exists(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", deny_exists)
+
+    with pytest.raises(ConfigError, match="Failed reading config file"):
+        load_app_config(config_path=config_path)
+
+
+def test_load_app_config_rejects_unknown_keys_and_malformed_url(tmp_path: Path) -> None:
+    unknown_key_path = tmp_path / "unknown.toml"
+    unknown_key_path.write_text('[backend]\nprefr = "direct"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="Invalid config values"):
+        load_app_config(config_path=unknown_key_path)
+
+    bad_url_path = tmp_path / "bad_url.toml"
+    bad_url_path.write_text('[backend]\nankiconnect_url = "localhost:8765"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="ankiconnect_url"):
+        load_app_config(config_path=bad_url_path)
+
+
+def test_set_config_value_rejects_malformed_ankiconnect_url(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="ankiconnect_url"):
+        set_config_value(
+            key="backend.ankiconnect_url",
+            raw_value="localhost:8765",
+            config_path=tmp_path / "config.toml",
+        )
+
+
+def test_write_config_file_uses_unique_temp_file_cleans_up_and_sets_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.toml"
+    set_config_value(key="display.color", raw_value="false", config_path=config_path)
+    original = config_path.read_text(encoding="utf-8")
+
+    if sys.platform != "win32":
+        mode = stat.S_IMODE(config_path.stat().st_mode)
+        assert mode == 0o600
+
+    seen_src: list[str] = []
+
+    def fail_replace(src: Any, dst: Any) -> None:
+        seen_src.append(str(src))
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(config_runtime.os, "replace", fail_replace)
+
+    with pytest.raises(OSError, match="replace failed"):
+        set_config_value(key="display.color", raw_value="true", config_path=config_path)
+
+    assert len(seen_src) == 1
+    assert seen_src[0] != str(config_path.with_suffix(".toml.tmp"))
+    assert config_path.read_text(encoding="utf-8") == original
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+
+
+def test_default_config_path_respects_env_and_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    explicit = tmp_path / "custom.toml"
+    assert default_config_path({"ANKI_CLI_CONFIG": str(explicit)}) == explicit
+
+    with pytest.raises(ConfigError, match="ANKI_CLI_CONFIG"):
+        default_config_path({"ANKI_CLI_CONFIG": "   "})
+
+    xdg = tmp_path / "xdg"
+    assert default_config_path({"XDG_CONFIG_HOME": str(xdg)}) == xdg / "anki-cli" / "config.toml"
+
+    monkeypatch.setattr(config_runtime.sys, "platform", "win32")
+    appdata = str(tmp_path / "AppData")
+    assert default_config_path({"APPDATA": appdata}) == Path(appdata) / "anki-cli" / "config.toml"
+
+    monkeypatch.setattr(config_runtime.sys, "platform", "darwin")
+    assert default_config_path({}) == Path("~/.config/anki-cli/config.toml").expanduser()
+
+
+def test_resolve_runtime_config_reads_anki_cli_config_env(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "override.toml"
+    cfg_file.write_text('[backend]\nprefer = "direct"\n', encoding="utf-8")
+
+    runtime = resolve_runtime_config(
+        cli_backend="auto",
+        cli_backend_set=False,
+        cli_output_format="table",
+        cli_output_set=False,
+        cli_no_color=False,
+        cli_no_color_set=False,
+        cli_collection_path=None,
+        cli_collection_set=False,
+        env={"ANKI_CLI_CONFIG": str(cfg_file)},
+    )
+
+    assert runtime.config_path == cfg_file.resolve()
+    assert runtime.backend == "direct"
+    assert os.environ.get("ANKI_CLI_CONFIG") is None
