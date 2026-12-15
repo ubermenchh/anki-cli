@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,8 +8,17 @@ from typing import Any
 import pytest
 from fsrs import State
 
+import anki_cli.db.scheduling as scheduling_mod
 from anki_cli.db.store import AnkiDirectStore
 from tests.conftest import Collection, new_collection
+
+_FIXED_NOW = datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return _FIXED_NOW if tz is None else _FIXED_NOW.astimezone(tz)
 
 
 def _make_store(tmp_path: Path, *, col_crt: int = 0) -> tuple[AnkiDirectStore, Path]:
@@ -117,6 +125,7 @@ def test_preview_ratings_returns_four_ease_options_with_decoded_due_info(
         lambda **kwargs: mapped[kwargs["next_card"].ease_marker],
     )
 
+    monkeypatch.setattr(scheduling_mod, "datetime", _FrozenDatetime)
     out = store.preview_ratings(200)
 
     assert [item["ease"] for item in out] == [1, 2, 3, 4]
@@ -138,7 +147,7 @@ def test_preview_ratings_returns_four_ease_options_with_decoded_due_info(
     assert out[2]["type"] == 2
     assert out[2]["queue"] == 2
     assert out[2]["interval"] == 12
-    today = store._today_due_index(int(time.time()))
+    today = store._today_due_index(int(_FIXED_NOW.timestamp()))
     assert out[2]["due_info"] == {
         "kind": "review_day_index",
         "raw": 5,
