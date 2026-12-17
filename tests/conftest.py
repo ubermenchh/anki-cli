@@ -27,6 +27,7 @@ The protobuf defaults matter:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -35,6 +36,9 @@ from typing import Any
 
 import pytest
 
+import anki_cli.backends.detect as detect_mod
+import anki_cli.core.undo as undo_mod
+import anki_cli.db.lock as lock_mod
 from anki_cli.db.deck_names import deck_human_to_native
 from anki_cli.db.store import AnkiDirectStore
 from anki_cli.proto.anki.deck_config import DeckConfigConfig
@@ -532,6 +536,39 @@ def new_collection(path: Path, *, crt: int = 0, seed: bool = True) -> Collection
             templates=[("Card 1", "{{Front}}", "{{FrontSide}}<hr id=answer>{{Back}}")],
         )
     return col
+
+
+@pytest.fixture(autouse=True)
+def _isolate_host_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Keep tests off the developer's real home dir, env vars, undo.json, and live Anki.
+
+    Every test runs with ``HOME`` / ``XDG_*`` pointed into ``tmp_path``, ambient
+    ``ANKI_CLI_*`` env vars cleared, and ``_default_undo_path`` redirected so TUI/CLI
+    review tests cannot mutate ``~/.local/share/anki-cli/undo.json`` (#118).
+    The live Anki process probe is stubbed to ``False`` everywhere except
+    ``tests/db/test_lock.py``, which unit-tests the probe itself.
+    """
+    home = tmp_path / "_test_home"
+    config_home = home / ".config"
+    data_home = home / ".local" / "share"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    for key in [k for k in os.environ if k.startswith("ANKI_CLI_")]:
+        monkeypatch.delenv(key, raising=False)
+
+    isolated_undo = data_home / "anki-cli" / "undo.json"
+    monkeypatch.setattr(undo_mod, "_default_undo_path", lambda: isolated_undo)
+
+    if request.path.parts[-2:] != ("db", "test_lock.py"):
+        monkeypatch.setattr(lock_mod, "anki_process_running", lambda: False)
+        monkeypatch.setattr(detect_mod, "_anki_process_running", lambda: False)
 
 
 @pytest.fixture

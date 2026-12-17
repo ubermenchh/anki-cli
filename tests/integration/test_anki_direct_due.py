@@ -2,10 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+import anki_cli.db.cards as cards_mod
 from anki_cli.db.store import AnkiDirectStore
 from tests.conftest import new_collection
 
+_FIXED_NOW_SEC = 1_700_000_000.0  # day 19675 from epoch (crt = 0)
 _TYPE_FOR_QUEUE = {0: 0, 1: 1, 2: 2, 3: 1}
+
+
+@pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cards_mod.time, "time", lambda: _FIXED_NOW_SEC)
 
 
 def _make_store(

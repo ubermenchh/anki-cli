@@ -163,3 +163,12 @@ def test_save_write_failure_removes_tmp_file(monkeypatch, tmp_path) -> None:
     # Existing file intact and the partial temp file removed.
     assert path.read_text(encoding="utf-8") == original
     assert not leaked.exists()
+
+
+def test_default_undo_store_is_isolated_to_tmp_path(tmp_path) -> None:
+    """Regression for #118: tests must never touch the user's real undo.json."""
+    store = UndoStore()
+    store.push(_item("col-isolated", 42))
+
+    assert store._path.is_relative_to(tmp_path)
+    assert store._path.exists()
