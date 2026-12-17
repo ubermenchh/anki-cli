@@ -366,6 +366,7 @@ to fall back to text search.
 
 | Variable | Purpose | Example |
 |----------|---------|---------|
+| `ANKI_CLI_CONFIG` | Config file path override | `/path/to/config.toml` |
 | `ANKI_CLI_BACKEND` | Default backend | `direct` |
 | `ANKI_CLI_OUTPUT` | Default output format | `json` |
 | `ANKI_CLI_COLOR` | Enable/disable color | `0` |
@@ -373,7 +374,7 @@ to fall back to text search.
 
 ## Config File
 
-Location: `~/.config/anki-cli/config.toml`
+Location: `~/.config/anki-cli/config.toml` (or `ANKI_CLI_CONFIG`, `$XDG_CONFIG_HOME/anki-cli/config.toml`, `%APPDATA%\anki-cli\config.toml` on Windows)
 
 ```toml
 [collection]

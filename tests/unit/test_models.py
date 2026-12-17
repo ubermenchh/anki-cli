@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from anki_cli.models.config import AppConfig
+from anki_cli.models.config import AppConfig, BackendConfig
 from anki_cli.models.output import ErrorInfo, ErrorResponse, Meta, SuccessResponse
 
 
@@ -22,15 +22,61 @@ def test_app_config_defaults() -> None:
     assert cfg.display.color is True
 
 
-def test_app_config_instances_are_independent() -> None:
-    first = AppConfig()
-    second = AppConfig()
+def test_app_config_is_frozen_and_forbids_extra_fields() -> None:
+    cfg = AppConfig()
 
-    first.collection.path = "/tmp/one.db"
-    first.display.color = False
+    with pytest.raises(ValidationError):
+        cfg.collection.path = "/tmp/one.db"  # type: ignore[misc]
 
-    assert second.collection.path is None
-    assert second.display.color is True
+    with pytest.raises(ValidationError):
+        cfg.display.color = False  # type: ignore[misc]
+
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"backend": {"prefer": "auto", "unknown_key": 1}})
+
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"unknown_section": {"k": "v"}})
+
+
+@pytest.mark.parametrize(
+    "valid_url",
+    [
+        "http://localhost:8765",
+        "http://127.0.0.1:8765",
+        "http://[::1]:8765",
+        "https://anki.example.com:8765",
+        "  http://localhost:8765  ",
+    ],
+)
+def test_backend_config_accepts_valid_ankiconnect_urls(valid_url: str) -> None:
+    cfg = BackendConfig(ankiconnect_url=valid_url)
+    assert cfg.ankiconnect_url == valid_url.strip()
+
+
+@pytest.mark.parametrize(
+    "invalid_url",
+    [
+        "",
+        "   ",
+        "localhost:8765",
+        "127.0.0.1:8765",
+        "ftp://localhost:8765",
+        "http://",
+        "https:///path-only",
+        "http://localhost:notaport",
+        "http://localhost:99999",
+        "http://localhost:0",
+        "http://foo bar:8765",
+        "http://loc\nalhost:8765",
+        "http://localhost:8765/\r\nfoo",
+        "http://user:pass@localhost:8765",
+        "http://localhost:8765?a=1",
+        "http://localhost:8765#frag",
+    ],
+)
+def test_backend_config_rejects_invalid_ankiconnect_urls(invalid_url: str) -> None:
+    with pytest.raises(ValidationError, match="ankiconnect_url"):
+        BackendConfig(ankiconnect_url=invalid_url)
 
 
 def test_meta_collection_defaults_to_none() -> None:

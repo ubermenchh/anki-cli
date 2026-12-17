@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
+import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -50,6 +53,31 @@ class RuntimeConfig:
     warnings: list[str] = field(default_factory=list)
 
 
+def default_config_path(env: Mapping[str, str] | None = None) -> Path:
+    """Default ``config.toml`` location respecting ``ANKI_CLI_CONFIG`` and OS conventions."""
+    values = os.environ if env is None else env
+
+    raw_override = values.get("ANKI_CLI_CONFIG")
+    if raw_override is not None:
+        stripped = raw_override.strip()
+        if not stripped:
+            raise ConfigError("ANKI_CLI_CONFIG is set but empty.")
+        return Path(stripped).expanduser()
+
+    xdg_config = values.get("XDG_CONFIG_HOME")
+    if xdg_config and xdg_config.strip():
+        candidate = Path(xdg_config.strip()).expanduser()
+        if candidate.is_absolute():
+            return candidate / "anki-cli" / "config.toml"
+
+    if sys.platform == "win32":
+        appdata = values.get("APPDATA")
+        if appdata and appdata.strip():
+            return Path(appdata.strip()) / "anki-cli" / "config.toml"
+
+    return Path("~/.config/anki-cli/config.toml").expanduser()
+
+
 def resolve_runtime_config(
     *,
     cli_backend: str,
@@ -62,8 +90,8 @@ def resolve_runtime_config(
     cli_collection_set: bool,
     env: Mapping[str, str] | None = None,
 ) -> RuntimeConfig:
-    loaded = load_app_config()
     values = os.environ if env is None else env
+    loaded = load_app_config(config_path=default_config_path(values))
     warnings = list(loaded.warnings)
 
     backend = _resolve_backend(
@@ -108,10 +136,15 @@ def resolve_runtime_config(
 
 
 def load_app_config(config_path: Path | None = None) -> LoadedConfig:
-    path = (config_path or Path("~/.config/anki-cli/config.toml")).expanduser().resolve()
+    raw_path = (config_path or default_config_path()).expanduser()
+    try:
+        path = raw_path.resolve()
+        exists = path.exists()
+    except OSError as exc:
+        raise ConfigError(f"Failed reading config file at {raw_path}: {exc}") from exc
 
     parsed: dict[str, Any] = {}
-    if path.exists():
+    if exists:
         try:
             text = path.read_text(encoding="utf-8")
             raw = tomllib.loads(text)
@@ -225,6 +258,24 @@ def _normalize_legacy_values(parsed: dict[str, Any], path: Path, warnings: list[
             "backend.prefer 'standalone' is stale — the standalone backend "
             "was removed; using 'auto'. "
             "Run: anki config:set --key backend.prefer --value auto"
+        )
+
+    removed_legacy: list[str] = []
+    for section in ("backup", "review"):
+        if section in parsed:
+            parsed.pop(section, None)
+            removed_legacy.append(f"[{section}]")
+
+    display = parsed.get("display")
+    if isinstance(display, dict) and "day_boundary_hour" in display:
+        display.pop("day_boundary_hour", None)
+        removed_legacy.append("display.day_boundary_hour")
+
+    if removed_legacy:
+        joined = ", ".join(removed_legacy)
+        warnings.append(
+            f"ignoring removed legacy config keys ({joined}) in {path}; "
+            "the next `anki config:set` rewrites the file without them"
         )
 
 
@@ -387,16 +438,37 @@ def _set_nested(data: dict[str, Any], parts: list[str], value: Any) -> None:
 
 
 def _write_config_file(path: Path, app_config: AppConfig) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     content = _serialize_config_toml(app_config)
     try:
         tomllib.loads(content)  # never persist something we can't read back
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Refusing to write unparseable config to {path}: {exc}") from exc
 
-    temp_path = path.with_suffix(path.suffix + ".tmp")
-    temp_path.write_text(content, encoding="utf-8")
-    os.replace(temp_path, path)
+    tmp_name = ""
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_name = tmp.name
+            with contextlib.suppress(OSError):
+                if hasattr(os, "fchmod"):
+                    os.fchmod(tmp.fileno(), 0o600)
+                else:
+                    os.chmod(tmp_name, 0o600)
+            tmp.write(content)
+        os.replace(tmp_name, path)
+    except OSError as exc:
+        raise ConfigError(f"Failed writing config file at {path}: {exc}") from exc
+    finally:
+        if tmp_name:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
 
 
 def _serialize_config_toml(app_config: AppConfig) -> str:

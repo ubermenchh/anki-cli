@@ -17,7 +17,7 @@ import anki_cli.cli.commands.general as general_mod
 from anki_cli import __version__
 from anki_cli.backends.detect import DetectionError, DetectionResult
 from anki_cli.config_runtime import ConfigError
-from anki_cli.models.config import AppConfig
+from anki_cli.models.config import AppConfig, CollectionConfig
 
 
 def _runtime(
@@ -26,9 +26,10 @@ def _runtime(
     output_format: str = "json",
     no_color: bool = True,
     collection_override: Path | None = None,
+    app: AppConfig | None = None,
 ):
     return types.SimpleNamespace(
-        app=AppConfig(),
+        app=app or AppConfig(),
         config_path=Path("/tmp/config.toml"),
         backend=backend,
         output_format=output_format,
@@ -381,8 +382,11 @@ def test_bootstrap_forwards_anki_profile_to_detect(monkeypatch) -> None:
     # Pins the anki_profile= kwarg at the (now lazy) detect_backend call site.
     _install_dummy_command(monkeypatch, opens_session=True)
 
-    runtime = _runtime(backend="direct", output_format="json")
-    runtime.app.collection.anki_profile = "Work"
+    runtime = _runtime(
+        backend="direct",
+        output_format="json",
+        app=AppConfig(collection=CollectionConfig(anki_profile="Work")),
+    )
     monkeypatch.setattr(app_mod, "resolve_runtime_config", lambda **kwargs: runtime)
 
     captured: dict[str, Any] = {}
