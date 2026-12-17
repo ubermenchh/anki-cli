@@ -16,8 +16,7 @@ from textual.widgets import DataTable, Static
 import anki_cli.tui.browse_app as browse_mod
 import anki_cli.tui.review_app as review_mod
 from anki_cli.models.config import DEFAULT_THEME, AppConfig
-from anki_cli.tui.colors import TOKYO_NIGHT
-from anki_cli.tui.theming import DEFAULT_PALETTE, NO_COLOR_THEME, Palette
+from anki_cli.tui.theming import DEFAULT_PALETTE, NO_COLOR_THEME, TOKYO_NIGHT, Palette
 from tests.tui.fake_backend import FakeBackend
 
 pytestmark = pytest.mark.tui

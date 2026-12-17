@@ -13,7 +13,11 @@ from anki_cli import __version__
 from anki_cli.backends.detect import DetectionError, detect_backend
 from anki_cli.backends.factory import DETECTION_PENDING
 from anki_cli.cli.dispatcher import get_command, list_commands
-from anki_cli.cli.errors import classify, debug_tracebacks_enabled
+from anki_cli.cli.errors import (
+    classify,
+    debug_tracebacks_enabled,
+    is_missing_optional_dependency,
+)
 from anki_cli.cli.formatter import OutputFormatter, formatter_from_ctx
 from anki_cli.cli.params import (
     DanglingOptionError,
@@ -331,7 +335,9 @@ def main(
     if ctx.invoked_subcommand is None:
         try:
             from anki_cli.tui.repl import run_repl
-
-            run_repl(ctx.obj)
-        except ImportError:
+        except ImportError as exc:
+            if not is_missing_optional_dependency(exc, ("prompt_toolkit", "markdownify")):
+                raise
             click.echo(ctx.get_help())
+        else:
+            run_repl(ctx.obj)

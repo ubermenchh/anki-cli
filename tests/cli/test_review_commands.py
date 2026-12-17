@@ -7,6 +7,7 @@ import types
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 import anki_cli.backends.factory as factory_mod
@@ -555,7 +556,7 @@ def test_review_start_tui_not_available_exit_2(monkeypatch) -> None:
 
     def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
         if name == "anki_cli.tui.review_app":
-            raise ImportError("textual missing")
+            raise ModuleNotFoundError("No module named 'textual'", name="textual")
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
@@ -567,6 +568,28 @@ def test_review_start_tui_not_available_exit_2(monkeypatch) -> None:
     assert result.exit_code == 2
     assert payload["error"]["code"] == "TUI_NOT_AVAILABLE"
     assert payload["error"]["details"] == {"hint": "Run: uv sync --extra tui"}
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("boom during review import"),
+        ImportError("cannot import name 'BROKEN'", name="anki_cli.tui.theming"),
+    ],
+)
+def test_review_start_internal_errors_propagate(monkeypatch, exc: Exception) -> None:
+    monkeypatch.delitem(sys.modules, "anki_cli.tui.review_app", raising=False)
+    real_import = builtins.__import__
+
+    def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
+        if name == "anki_cli.tui.review_app":
+            raise exc
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    result = CliRunner().invoke(review_start_cmd, [], obj=_base_obj())
+    assert result.exception is exc
 
 
 def test_review_start_unsupported_backend_exit_2(monkeypatch) -> None:

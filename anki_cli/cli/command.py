@@ -223,9 +223,16 @@ class CommandContext:
 def _mapped_by_mro(exc: BaseException, table: ErrorMap) -> tuple[str, int] | None:
     """First table entry in ``type(exc).__mro__`` — a subclass entry beats its
     base regardless of dict order, and the *most specific* match wins, which is
-    what the old ``except`` clauses did when listed specific-first."""
+    what the old ``except`` clauses did when listed specific-first.
+
+    ``KeyError`` and ``IndexError`` subclass ``LookupError`` in Python, so a
+    command mapping ``LookupError`` to ``ENTITY_NOT_FOUND`` must not swallow
+    dict/list programming bugs (matching ``cli/errors.py`` #120).
+    """
     for klass in type(exc).__mro__:
         if issubclass(klass, BaseException):
+            if klass is LookupError and isinstance(exc, (KeyError, IndexError)):
+                continue
             hit = table.get(klass)
             if hit is not None:
                 return hit

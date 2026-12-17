@@ -37,7 +37,7 @@ def test_shell_cmd_import_error_emits_tui_not_available_exit_2(monkeypatch) -> N
 
     def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
         if name == "anki_cli.tui.repl":
-            raise ImportError("prompt_toolkit missing")
+            raise ModuleNotFoundError("No module named 'prompt_toolkit'", name="prompt_toolkit")
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
@@ -48,9 +48,46 @@ def test_shell_cmd_import_error_emits_tui_not_available_exit_2(monkeypatch) -> N
     payload = _error_payload(result)
     assert result.exit_code == 2
     assert payload["error"]["code"] == "TUI_NOT_AVAILABLE"
-    assert "prompt_toolkit is not installed" in payload["error"]["message"]
+    assert "not installed" in payload["error"]["message"]
     assert payload["error"]["details"] == {"hint": "Run: uv sync --extra tui"}
     assert payload["meta"]["command"] == "shell"
+
+
+def test_shell_cmd_internal_import_error_propagates(monkeypatch) -> None:
+    """Regression for #120: broken internal imports inside anki_cli.tui must propagate."""
+    real_import = builtins.__import__
+
+    def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
+        if name == "anki_cli.tui.repl":
+            raise ImportError(
+                "cannot import name 'BROKEN' from 'anki_cli.tui.colors'",
+                name="anki_cli.tui.colors",
+            )
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    runner = CliRunner()
+    result = runner.invoke(shell_cmd, [], obj=_base_obj())
+
+    assert isinstance(result.exception, ImportError)
+
+
+def test_shell_cmd_non_import_error_propagates(monkeypatch) -> None:
+    """Regression for #120: real bugs during TUI import must not be masked as missing extra."""
+    real_import = builtins.__import__
+
+    def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
+        if name == "anki_cli.tui.repl":
+            raise RuntimeError("boom during import")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    runner = CliRunner()
+    result = runner.invoke(shell_cmd, [], obj=_base_obj())
+
+    assert isinstance(result.exception, RuntimeError)
 
 
 def test_shell_command_registered() -> None:

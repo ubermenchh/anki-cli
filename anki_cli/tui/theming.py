@@ -16,7 +16,42 @@ from textual.color import Color
 from textual.screen import Screen
 from textual.theme import Theme
 
-from .colors import TOKYO_NIGHT
+from .colors import (
+    BLUE,
+    BORDER,
+    CYAN,
+    FG,
+    GREEN,
+    MENU_BG,
+    RED,
+    SELECTION_BG,
+    TOOLBAR_BG,
+    YELLOW,
+)
+
+# Registered on the apps so Textual's own widgets (Footer, Tabs, HelpPanel,
+# toasts, scrollbars) pick up the same palette as the hand-styled ones.
+TOKYO_NIGHT = Theme(
+    name="anki-tokyo-night",
+    primary=BLUE,
+    secondary="#bb9af7",
+    accent=CYAN,
+    warning=YELLOW,
+    error=RED,
+    success=GREEN,
+    foreground=FG,
+    background=TOOLBAR_BG,
+    surface=MENU_BG,
+    panel=SELECTION_BG,
+    dark=True,
+    variables={
+        "block-cursor-background": SELECTION_BG,
+        "block-cursor-foreground": FG,
+        "border": BORDER,
+        "border-blurred": BORDER,
+        "button-color-foreground": TOOLBAR_BG,
+    },
+)
 
 # Textual's command palette is its own screen; this restyles it from the theme so
 # it matches the apps instead of showing its stock slab (#85).
