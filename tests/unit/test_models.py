@@ -63,6 +63,15 @@ def test_backend_config_accepts_valid_ankiconnect_urls(valid_url: str) -> None:
         "ftp://localhost:8765",
         "http://",
         "https:///path-only",
+        "http://localhost:notaport",
+        "http://localhost:99999",
+        "http://localhost:0",
+        "http://foo bar:8765",
+        "http://loc\nalhost:8765",
+        "http://localhost:8765/\r\nfoo",
+        "http://user:pass@localhost:8765",
+        "http://localhost:8765?a=1",
+        "http://localhost:8765#frag",
     ],
 )
 def test_backend_config_rejects_invalid_ankiconnect_urls(invalid_url: str) -> None:

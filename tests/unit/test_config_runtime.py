@@ -521,14 +521,64 @@ def test_load_app_config_wraps_permission_error_on_exists(
 ) -> None:
     """Regression for #119: PermissionError from Path.exists() must raise ConfigError."""
     config_path = tmp_path / "config.toml"
+    target = config_path.resolve()
+    real_exists = Path.exists
 
     def deny_exists(self: Path) -> bool:
-        raise PermissionError(13, "Permission denied", str(self))
+        if self == target:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_exists(self)
 
     monkeypatch.setattr(Path, "exists", deny_exists)
 
     with pytest.raises(ConfigError, match="Failed reading config file"):
         load_app_config(config_path=config_path)
+
+
+def test_load_app_config_migrates_pre_52_legacy_sections_and_keys(tmp_path: Path) -> None:
+    """Upgrading users with pre-#52 config.toml ([backup], [review], display.day_boundary_hour)
+    must not be locked out by extra='forbid'; config:set rewrites the file cleanly."""
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """[collection]
+path = "~/.local/share/anki-cli/collection.db"
+anki_profile = "User 1"
+
+[backend]
+prefer = "standalone"
+
+[display]
+default_output = "table"
+color = true
+day_boundary_hour = 4
+
+[backup]
+enabled = true
+max_backups = 30
+path = "~/.local/share/anki-cli/backups"
+
+[review]
+show_timer = false
+max_answer_seconds = 60
+""",
+        encoding="utf-8",
+    )
+
+    loaded = load_app_config(config_path=config_path)
+
+    assert loaded.app.backend.prefer == "auto"
+    assert loaded.app.collection.path is None
+    assert loaded.app.collection.anki_profile is None
+    assert any(
+        "[backup]" in w and "[review]" in w and "day_boundary_hour" in w for w in loaded.warnings
+    )
+
+    set_config_value(key="display.color", raw_value="false", config_path=config_path)
+    rewritten = config_path.read_text(encoding="utf-8")
+    assert "[backup]" not in rewritten
+    assert "[review]" not in rewritten
+    assert "day_boundary_hour" not in rewritten
+    assert "color = false" in rewritten
 
 
 def test_load_app_config_rejects_unknown_keys_and_malformed_url(tmp_path: Path) -> None:
@@ -572,7 +622,7 @@ def test_write_config_file_uses_unique_temp_file_cleans_up_and_sets_mode(
 
     monkeypatch.setattr(config_runtime.os, "replace", fail_replace)
 
-    with pytest.raises(OSError, match="replace failed"):
+    with pytest.raises(ConfigError, match="Failed writing config file"):
         set_config_value(key="display.color", raw_value="true", config_path=config_path)
 
     assert len(seen_src) == 1
@@ -587,12 +637,24 @@ def test_default_config_path_respects_env_and_platform(
 ) -> None:
     explicit = tmp_path / "custom.toml"
     assert default_config_path({"ANKI_CLI_CONFIG": str(explicit)}) == explicit
+    # ANKI_CLI_CONFIG takes precedence over XDG_CONFIG_HOME
+    assert (
+        default_config_path(
+            {"ANKI_CLI_CONFIG": str(explicit), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+        )
+        == explicit
+    )
 
     with pytest.raises(ConfigError, match="ANKI_CLI_CONFIG"):
         default_config_path({"ANKI_CLI_CONFIG": "   "})
 
     xdg = tmp_path / "xdg"
     assert default_config_path({"XDG_CONFIG_HOME": str(xdg)}) == xdg / "anki-cli" / "config.toml"
+    # Relative XDG_CONFIG_HOME is ignored per XDG Base Directory Specification
+    assert (
+        default_config_path({"XDG_CONFIG_HOME": "relative/config"})
+        == Path("~/.config/anki-cli/config.toml").expanduser()
+    )
 
     monkeypatch.setattr(config_runtime.sys, "platform", "win32")
     appdata = str(tmp_path / "AppData")
@@ -602,7 +664,11 @@ def test_default_config_path_respects_env_and_platform(
     assert default_config_path({}) == Path("~/.config/anki-cli/config.toml").expanduser()
 
 
-def test_resolve_runtime_config_reads_anki_cli_config_env(tmp_path: Path) -> None:
+def test_resolve_runtime_config_uses_passed_env_without_leaking_os_environ(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "isolated_home"))
     cfg_file = tmp_path / "override.toml"
     cfg_file.write_text('[backend]\nprefer = "direct"\n', encoding="utf-8")
 
@@ -617,7 +683,42 @@ def test_resolve_runtime_config_reads_anki_cli_config_env(tmp_path: Path) -> Non
         cli_collection_set=False,
         env={"ANKI_CLI_CONFIG": str(cfg_file)},
     )
-
     assert runtime.config_path == cfg_file.resolve()
     assert runtime.backend == "direct"
-    assert os.environ.get("ANKI_CLI_CONFIG") is None
+
+    # Explicit env={"XDG_CONFIG_HOME": ...} must win over ambient os.environ.
+    xdg = tmp_path / "xdg_env"
+    xdg_cfg = xdg / "anki-cli" / "config.toml"
+    xdg_cfg.parent.mkdir(parents=True)
+    xdg_cfg.write_text('[backend]\nprefer = "ankiconnect"\n', encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "other_xdg"))
+    monkeypatch.setenv("ANKI_CLI_CONFIG", str(cfg_file))
+
+    xdg_runtime = resolve_runtime_config(
+        cli_backend="auto",
+        cli_backend_set=False,
+        cli_output_format="table",
+        cli_output_set=False,
+        cli_no_color=False,
+        cli_no_color_set=False,
+        cli_collection_path=None,
+        cli_collection_set=False,
+        env={"XDG_CONFIG_HOME": str(xdg)},
+    )
+    assert xdg_runtime.config_path == xdg_cfg.resolve()
+    assert xdg_runtime.backend == "ankiconnect"
+
+    # Passing env={} must NOT leak ambient os.environ["ANKI_CLI_CONFIG"].
+    ambient_only = resolve_runtime_config(
+        cli_backend="auto",
+        cli_backend_set=False,
+        cli_output_format="table",
+        cli_output_set=False,
+        cli_no_color=False,
+        cli_no_color_set=False,
+        cli_collection_path=None,
+        cli_collection_set=False,
+        env={},
+    )
+    assert ambient_only.config_path != cfg_file.resolve()
+    assert os.environ.get("ANKI_CLI_CONFIG") == str(cfg_file)

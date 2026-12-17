@@ -10,7 +10,7 @@ from click.testing import CliRunner
 import anki_cli.cli.commands.config as config_cmd_mod
 from anki_cli.cli.commands.config import config_cmd, config_path_cmd, config_set_cmd
 from anki_cli.cli.dispatcher import get_command
-from anki_cli.config_runtime import ConfigError, LoadedConfig, default_config_path
+from anki_cli.config_runtime import ConfigError, LoadedConfig
 from anki_cli.models.config import AppConfig, BackendConfig, DisplayConfig
 
 
@@ -144,14 +144,29 @@ def test_config_path_cmd_prefers_existing_anki_data_root(
     assert payload["data"]["anki_profiles"] == str(existing)
 
 
-def test_config_path_cmd_defaults_when_paths_absent() -> None:
+def test_config_path_cmd_defaults_when_paths_absent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("ANKI_CLI_CONFIG", raising=False)
+    monkeypatch.setattr(config_cmd_mod, "_anki_data_roots", lambda: [tmp_path / "Anki2"])
+
     payload = _invoke_success_json(
         config_path_cmd, obj=_base_obj(collection_path=None, config_path=None)
     )
     data = payload["data"]
 
     assert data["collection"] == "(auto)"
-    assert data["config"] == str(default_config_path())
+    assert data["config"] == str(tmp_path / ".config" / "anki-cli" / "config.toml")
+
+    custom = tmp_path / "custom.toml"
+    monkeypatch.setenv("ANKI_CLI_CONFIG", str(custom))
+    payload_override = _invoke_success_json(
+        config_path_cmd, obj=_base_obj(collection_path=None, config_path=None)
+    )
+    assert payload_override["data"]["config"] == str(custom)
 
 
 def test_config_set_cmd_success(monkeypatch: pytest.MonkeyPatch) -> None:
