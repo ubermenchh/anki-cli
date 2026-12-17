@@ -557,6 +557,7 @@ def _isolate_host_state(
     data_home = home / ".local" / "share"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
     for key in [k for k in os.environ if k.startswith("ANKI_CLI_")]:
@@ -565,7 +566,7 @@ def _isolate_host_state(
     isolated_undo = data_home / "anki-cli" / "undo.json"
     monkeypatch.setattr(undo_mod, "_default_undo_path", lambda: isolated_undo)
 
-    if request.path.name != "test_lock.py":
+    if request.path.parts[-2:] != ("db", "test_lock.py"):
         monkeypatch.setattr(lock_mod, "anki_process_running", lambda: False)
         monkeypatch.setattr(detect_mod, "_anki_process_running", lambda: False)
 

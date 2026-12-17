@@ -18,7 +18,7 @@ _FIXED_NOW = datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC)
 class _FrozenDatetime(datetime):
     @classmethod
     def now(cls, tz=None):
-        return _FIXED_NOW if tz is None else _FIXED_NOW.astimezone(tz)
+        return _FIXED_NOW.replace(tzinfo=None) if tz is None else _FIXED_NOW.astimezone(tz)
 
 
 def _make_store(tmp_path: Path, *, col_crt: int = 0) -> tuple[AnkiDirectStore, Path]:
