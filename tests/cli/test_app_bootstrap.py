@@ -633,7 +633,7 @@ def test_no_subcommand_import_error_falls_back_to_help(monkeypatch) -> None:
 
     def fake_import(name: str, globals=None, locals=None, fromlist=(), level=0):
         if name == "anki_cli.tui.repl":
-            raise ImportError("prompt_toolkit missing")
+            raise ModuleNotFoundError("No module named 'prompt_toolkit'", name="prompt_toolkit")
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)

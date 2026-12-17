@@ -59,7 +59,7 @@ def test_browse_cmd_import_error_emits_tui_not_available(monkeypatch: pytest.Mon
 
     def fake_import(name, *args, **kwargs):
         if name == "anki_cli.tui.browse_app":
-            raise ImportError("No module named 'textual'")
+            raise ModuleNotFoundError("No module named 'textual'", name="textual")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
@@ -71,6 +71,33 @@ def test_browse_cmd_import_error_emits_tui_not_available(monkeypatch: pytest.Mon
     assert payload["ok"] is False
     assert payload["error"]["code"] == "TUI_NOT_AVAILABLE"
     assert "hint" in payload["error"]["details"]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("boom during browse import"),
+        ImportError("cannot import name 'BROKEN'", name="anki_cli.tui.colors"),
+    ],
+)
+def test_browse_cmd_internal_errors_propagate(
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+) -> None:
+    import builtins
+
+    monkeypatch.delitem(sys.modules, "anki_cli.tui.browse_app", raising=False)
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "anki_cli.tui.browse_app":
+            raise exc
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    result = CliRunner().invoke(browse_cmd, ["--query", ""], obj=_base_obj())
+    assert result.exception is exc
 
 
 def test_browse_cmd_backend_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:

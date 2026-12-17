@@ -8,6 +8,7 @@ import click
 from anki_cli.backends.ankiconnect import AnkiConnectAPIError, AnkiConnectProtocolError
 from anki_cli.backends.protocol import BackendUnsupportedError
 from anki_cli.cli.command import CommandContext, ErrorMap, anki_command
+from anki_cli.cli.errors import is_missing_optional_dependency
 from anki_cli.core.render import extract_note_id, extract_ord, pick_template, render_card
 from anki_cli.core.review_session import ReviewSession, parse_ease
 from anki_cli.core.undo import UndoStore
@@ -153,6 +154,7 @@ def review_answer_cmd(cmd: CommandContext, card_id: int, rating: str) -> JSONVal
 
 
 TUI_HINT = {"hint": "Run: uv sync --extra tui"}
+_TUI_OPTIONAL_DEPS = frozenset({"textual"})
 
 
 @anki_command("review:start")
@@ -162,6 +164,8 @@ def review_start_cmd(cmd: CommandContext, deck: str | None) -> None:
     try:
         from anki_cli.tui.review_app import ReviewApp
     except ImportError as exc:
+        if not is_missing_optional_dependency(exc, _TUI_OPTIONAL_DEPS):
+            raise
         raise cmd.fail(
             "TUI_NOT_AVAILABLE",
             f"Textual is not installed/available: {exc}",

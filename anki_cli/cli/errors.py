@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import click
@@ -125,3 +126,19 @@ def classify(exc: BaseException) -> ClassifiedError:
 
 def debug_tracebacks_enabled() -> bool:
     return os.environ.get("ANKI_CLI_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_missing_optional_dependency(
+    exc: ImportError,
+    packages: Collection[str],
+) -> bool:
+    """True only when ``exc`` reports a missing optional package in ``packages``.
+
+    Internal import bugs inside ``anki_cli.*`` (e.g. a renamed symbol or missing
+    internal module) return False so they propagate as ``INTERNAL_ERROR`` rather
+    than being disguised as ``TUI_NOT_AVAILABLE`` (#120).
+    """
+    if not isinstance(exc, ModuleNotFoundError):
+        return False
+    missing = (exc.name or "").split(".", 1)[0]
+    return missing in packages
