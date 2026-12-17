@@ -20,27 +20,28 @@ classifiers = [
   "Topic :: Utilities",
 ]
 dependencies = [
-  "click",
-  "rich",
-  "pydantic",
-  "fsrs",
+  "click>=8.2,<9",
+  "rich>=13,<15",
+  "pydantic>=2,<3",
+  "fsrs>=6,<7",
   "httpx>=0.27,<1",
   "betterproto>=2.0.0b7,<3",
-  "pyperclip>=1.11.0",
-  "markdownify>=1.2.2",
 ]
+
 [project.optional-dependencies]
-tui = ["textual>=7,<8", "prompt-toolkit>=3,<4"]
-clipboard = ["pyperclip"]
+tui = ["textual>=7,<8", "prompt-toolkit>=3,<4", "markdownify>=1.2.2,<2"]
+clipboard = ["pyperclip>=1.11.0,<2"]
 
 [dependency-groups]
 dev = [
-  "grpcio-tools>=1.78.0",
-  "jinja2>=3.1.6",
   "pytest",
   "pytest-cov",
   "ruff",
   "ty",
+]
+proto = [
+  "grpcio-tools>=1.78.0",
+  "jinja2>=3.1.6",
   "betterproto[compiler]>=2.0.0b7",
 ]
 
@@ -74,6 +75,10 @@ python-version = "3.13"
 # tests/ is left out on purpose: CI checks anki_cli only, and the fixtures build
 # schema rows with loose types that ty cannot follow.
 exclude = ["anki_cli/proto/**", "tests/**"]
+
+[tool.ty.analysis]
+# Optional [clipboard] extra: imported inside try/except ModuleNotFoundError in formatter.py.
+allowed-unresolved-imports = ["pyperclip"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

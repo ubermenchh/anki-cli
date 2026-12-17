@@ -100,7 +100,7 @@ sync) and retry. `INTERNAL_ERROR` is a bug; `details.exception` names the type a
 
 ### Global Options Placement
 
-`--format`, `--backend`, `--col`, `--yes`, `--copy` and `--no-color` are accepted before
+`--format`, `--backend`, `--col`, `--yes`, `--copy` (requires `anki-cli[clipboard]`) and `--no-color` are accepted before
 **or** after the subcommand, so both of these work:
 
 ```bash
