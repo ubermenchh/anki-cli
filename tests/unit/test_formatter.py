@@ -167,6 +167,48 @@ def test_copy_output_uses_pyperclip(monkeypatch, capsys) -> None:
     assert '"value": 1' in FakePyperclip.copied
 
 
+def test_copy_output_missing_pyperclip_json_folds_into_meta_warnings(monkeypatch, capsys) -> None:
+    monkeypatch.setitem(sys.modules, "pyperclip", None)
+
+    formatter = _formatter("json", copy_output=True)
+    formatter.emit_success(command="copy", data={"value": 1})
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is True
+    assert any("anki-cli[clipboard]" in w for w in payload["meta"]["warnings"])
+
+
+def test_copy_output_missing_pyperclip_table_warns_to_stderr(monkeypatch, capsys) -> None:
+    monkeypatch.setitem(sys.modules, "pyperclip", None)
+
+    formatter = _formatter("table", copy_output=True)
+    formatter.emit_success(command="copy", data={"value": 1})
+
+    captured = capsys.readouterr()
+    assert "value" in captured.out
+    assert "anki-cli[clipboard]" in captured.err
+
+
+def test_copy_output_failure_on_json_error_keeps_stderr_valid_json(monkeypatch, capsys) -> None:
+    class BrokenPyperclip:
+        @staticmethod
+        def copy(text: str) -> None:
+            raise RuntimeError("no clipboard backend")
+
+    monkeypatch.setitem(sys.modules, "pyperclip", BrokenPyperclip)
+
+    formatter = _formatter("json", copy_output=True)
+    formatter.emit_error(command="copy", code="INVALID_INPUT", message="bad")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err)
+    assert payload["ok"] is False
+    assert any("clipboard is unavailable" in w for w in payload["meta"]["warnings"])
+
+
 def test_formatter_from_ctx_coerces_path_values() -> None:
     ctx = click.Context(
         click.Command("dummy"),

@@ -68,6 +68,9 @@ uv tool install anki-cli
 
 # Core CLI + the interactive REPL, card browser and review screen
 uv tool install "anki-cli[tui]"
+
+# Optional clipboard support for --copy (can be combined: "anki-cli[tui,clipboard]")
+uv tool install "anki-cli[clipboard]"
 ```
 
 With pipx: `pipx install "anki-cli[tui]"`. Check it worked:

@@ -82,15 +82,20 @@ class OutputFormatter:
 
         if self.output_format == "json":
             text = json.dumps(response.model_dump(mode="json"), ensure_ascii=False, indent=2)
+            copy_warning = self._try_copy(text)
+            if copy_warning is not None:
+                response.meta.warnings.append(copy_warning)
+                text = json.dumps(response.model_dump(mode="json"), ensure_ascii=False, indent=2)
             click.echo(text)
-            self._copy_if_requested(text)
             return
 
         rendered = self._render_data(normalized)
         click.echo(rendered)
         for warning in response.meta.warnings:
             click.echo(f"warning: {warning}", err=True)
-        self._copy_if_requested(rendered)
+        copy_warning = self._try_copy(rendered)
+        if copy_warning is not None:
+            click.echo(f"warning: {copy_warning}", err=True)
 
     def emit_error(
         self,
@@ -113,8 +118,11 @@ class OutputFormatter:
 
         if self.output_format == "json":
             text = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False, indent=2)
+            copy_warning = self._try_copy(text)
+            if copy_warning is not None:
+                payload.meta.warnings.append(copy_warning)
+                text = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False, indent=2)
             click.echo(text, err=True)
-            self._copy_if_requested(text)
             return
 
         click.echo(f"{code}: {message}", err=True)
@@ -333,23 +341,23 @@ class OutputFormatter:
     def _escape_md(self, value: str) -> str:
         return value.replace("|", "\\|").replace("\n", "<br>")
 
-    def _copy_if_requested(self, text: str) -> None:
+    def _try_copy(self, text: str) -> str | None:
         if not self.copy_output:
-            return
+            return None
 
         try:
             import pyperclip
         except ModuleNotFoundError:
-            click.echo(
-                "warning: --copy requested but optional clipboard dependency is not installed",
-                err=True,
+            return (
+                "--copy requested but optional clipboard dependency is not installed "
+                "(install with `anki-cli[clipboard]`)"
             )
-            return
 
         try:
             pyperclip.copy(text)
         except Exception:
-            click.echo("warning: clipboard is unavailable on this system", err=True)
+            return "clipboard is unavailable on this system"
+        return None
 
 
 def _collection_path_str(raw: object) -> str | None:
