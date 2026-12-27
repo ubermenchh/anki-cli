@@ -340,12 +340,8 @@ class DecksMixin(CardsMixin):
             if normal_ids:
                 deleted_cards, deleted_notes = self._delete_cards_owned_by_decks(conn, normal_ids)
 
-            deck_placeholders = ", ".join(["?"] * len(deck_ids))
-            deleted_decks = int(
-                conn.execute(
-                    f"DELETE FROM decks WHERE id IN ({deck_placeholders})",
-                    tuple(deck_ids),
-                ).rowcount
+            deleted_decks = self._write_for_ids(
+                conn, "DELETE FROM decks WHERE id IN (:ids)", deck_ids
             )
             self._insert_graves(conn, deck_ids, grave_type=2)
 
@@ -372,21 +368,23 @@ class DecksMixin(CardsMixin):
 
         Returns ``(deleted_cards, deleted_notes)``.
         """
-        placeholders = ", ".join(["?"] * len(deck_ids))
-        # The explicit `odid != 0` is redundant for correctness (deck ids are never
-        # 0) but lets SQLite use Anki's partial index `idx_cards_odid ... WHERE
-        # odid != 0` via MULTI-INDEX OR instead of scanning the cards table.
-        scope = f"(did IN ({placeholders}) OR (odid != 0 AND odid IN ({placeholders})))"
-        scope_params = (*deck_ids, *deck_ids)
-
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _del_cids (id INTEGER PRIMARY KEY)")
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _del_nids (id INTEGER PRIMARY KEY)")
         conn.execute("DELETE FROM _del_cids")
         conn.execute("DELETE FROM _del_nids")
 
-        conn.execute(
-            f"INSERT INTO _del_cids SELECT id FROM cards WHERE {scope}",
-            scope_params,
+        # Stage both sets before looking for orphan notes. A card can match
+        # both, even across batches. Keep odid != 0 for Anki's partial index.
+        self._write_for_ids(
+            conn,
+            "INSERT OR IGNORE INTO _del_cids SELECT id FROM cards WHERE did IN (:ids)",
+            deck_ids,
+        )
+        self._write_for_ids(
+            conn,
+            "INSERT OR IGNORE INTO _del_cids SELECT id FROM cards "
+            "WHERE odid != 0 AND odid IN (:ids)",
+            deck_ids,
         )
         # Notes whose every card is being deleted are orphaned and go too.
         conn.execute(
@@ -429,11 +427,11 @@ class DecksMixin(CardsMixin):
         ``did``/``due`` from ``odid``/``odue`` and recompute ``queue`` from the
         card type. Suspended and buried cards keep their negative queue.
         """
-        placeholders = ", ".join(["?"] * len(filtered_deck_ids))
         # SQLite evaluates SET expressions against the pre-update row, so the
         # restored due value has to be spelled out again inside the queue CASE.
         restored_due = RESTORED_DUE_SQL
-        cursor = conn.execute(
+        returned = self._write_for_ids(
+            conn,
             f"""
             UPDATE cards
             SET did = odid,
@@ -446,24 +444,26 @@ class DecksMixin(CardsMixin):
                 END,
                 mod = ?,
                 usn = -1
-            WHERE did IN ({placeholders}) AND odid != 0
+            WHERE did IN (:ids) AND odid != 0
             """,
-            (now_sec, *filtered_deck_ids),
+            filtered_deck_ids,
+            (now_sec,),
         )
-        returned = int(cursor.rowcount)
 
         # A card in a filtered deck with no home deck recorded is malformed;
         # rather than leave it pointing at a deck that no longer exists, park it
         # in Default (the same recovery Anki's Check Database performs).
-        stray = conn.execute(
-            f"""
+        stray = self._write_for_ids(
+            conn,
+            """
             UPDATE cards
             SET did = 1, mod = ?, usn = -1
-            WHERE did IN ({placeholders}) AND odid = 0
+            WHERE did IN (:ids) AND odid = 0
             """,
-            (now_sec, *filtered_deck_ids),
+            filtered_deck_ids,
+            (now_sec,),
         )
-        return returned + int(stray.rowcount)
+        return returned + stray
 
     def set_deck_config(
         self,

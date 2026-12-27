@@ -14,6 +14,8 @@ from anki_cli.db.deck_names import DECK_SEP_NATIVE, deck_human_to_native, deck_n
 from anki_cli.models.output import JSONValue
 from anki_cli.proto.anki.deck_config import DeckConfigConfig
 
+_SUBTREE_WHERE = "name = ? OR (name > ? AND name < ?)"
+
 
 class DeckSubtree(NamedTuple):
     """A deck and its descendants, as ``_deck_subtree`` found them."""
@@ -62,10 +64,9 @@ class DeckLookupMixin(ConnectionMixin):
             raise LookupError(f"Deck not found: {deck_name}")
         return int(row["id"])
 
-    def _deck_subtree(self, conn: sqlite3.Connection, name: str) -> DeckSubtree | None:
-        """The deck called ``name`` plus every descendant, or ``None`` if there is
-        no such deck. This is the one definition of "a deck and its children"
-        (Anki's deck list, ``deck:`` search, rename/delete scope).
+    def _subtree_bounds(self, conn: sqlite3.Connection, name: str) -> tuple[str, str, str] | None:
+        """Canonical name and child range for ``_SUBTREE_WHERE``, or ``None`` if
+        the parent doesn't exist. Reads and writes use the same bounds.
 
         The parent is matched the way Anki does: ``decks.name`` is ``COLLATE
         unicase``, so plain ``=`` folds case (including non-ASCII); an explicit
@@ -85,35 +86,34 @@ class DeckLookupMixin(ConnectionMixin):
         if parent is None:
             return None
         canonical = str(parent["name"])
+        return canonical, canonical + DECK_SEP_NATIVE, canonical + chr(ord(DECK_SEP_NATIVE) + 1)
+
+    def _deck_subtree(self, conn: sqlite3.Connection, name: str) -> DeckSubtree | None:
+        bounds = self._subtree_bounds(conn, name)
+        if bounds is None:
+            return None
         rows = conn.execute(
-            """
-            SELECT id, name, kind
-            FROM decks
-            WHERE name = ? OR (name > ? AND name < ?)
-            ORDER BY LENGTH(name), name
-            """,
-            (canonical, canonical + DECK_SEP_NATIVE, canonical + chr(ord(DECK_SEP_NATIVE) + 1)),
+            f"SELECT id, name, kind FROM decks WHERE {_SUBTREE_WHERE} ORDER BY LENGTH(name), name",
+            bounds,
         ).fetchall()
-        return DeckSubtree(name=canonical, rows=rows)
+        return DeckSubtree(name=bounds[0], rows=rows)
 
     def _deck_filter(
         self,
         conn: sqlite3.Connection,
         deck: str | None,
-    ) -> tuple[str, tuple[int, ...]]:
+    ) -> tuple[str, tuple[str, ...]]:
         """``AND did IN (...)`` for the deck and its children, like Anki's deck
         list and ``deck:`` search: ``--deck Japanese`` covers ``Japanese::Core``."""
         if deck is None:
             return "", ()
 
-        found = self._deck_subtree(conn, deck)
-        if found is None:
-            # impossible clause
+        bounds = self._subtree_bounds(conn, deck)
+        if bounds is None:
             return " AND did IN (-1)", ()
 
-        ids = [int(row["id"]) for row in found.rows]
-        placeholders = ", ".join(["?"] * len(ids))
-        return f" AND did IN ({placeholders})", tuple(ids)
+        # Keep one global ORDER BY / LIMIT without binding an ID per child.
+        return f" AND did IN (SELECT id FROM decks WHERE {_SUBTREE_WHERE})", bounds
 
     def _filtered_deck_reschedules(self, conn: sqlite3.Connection, did: int) -> bool | None:
         """``None`` if ``did`` is not a filtered deck, else its ``reschedule`` flag."""

@@ -13,7 +13,6 @@ import time
 from typing import Any
 
 from anki_cli.core.due import LEARN_DUE_EPOCH_THRESHOLD
-from anki_cli.db.connection import SQL_IN_CHUNK
 from anki_cli.db.deck_lookup import DeckLookupMixin
 from anki_cli.db.deck_names import deck_native_to_human
 from anki_cli.db.search_sql import compile_card_query
@@ -106,11 +105,8 @@ class CardsMixin(DeckLookupMixin):
 
         rows: dict[int, sqlite3.Row] = {}
         with self._connect() as conn:
-            for lo in range(0, len(ids), SQL_IN_CHUNK):
-                chunk = ids[lo : lo + SQL_IN_CHUNK]
-                marks = ",".join("?" * len(chunk))
-                for row in conn.execute(f"{self._CARD_SELECT} WHERE c.id IN ({marks})", chunk):
-                    rows[int(row["id"])] = row
+            for row in self._rows_for_ids(conn, f"{self._CARD_SELECT} WHERE c.id IN (:ids)", ids):
+                rows[int(row["id"])] = row
             timing = self._timing(conn, int(time.time())) if rows else None
 
         return [self._card_dict(rows[i], timing) for i in ids if i in rows]
@@ -252,10 +248,10 @@ class CardsMixin(DeckLookupMixin):
             if self._filtered_deck_reschedules(conn, did) is not None:
                 # rslib FilteredDeckError::CanNotMoveCardsInto
                 raise ValueError(f"Cannot move cards into a filtered deck: {deck}")
-            placeholders = ", ".join(["?"] * len(ids))
             # A card leaving a filtered deck first restores its real schedule
             # (rslib Card::set_deck -> remove_from_filtered_deck_restoring_queue).
-            updated = conn.execute(
+            updated = self._write_for_ids(
+                conn,
                 f"""
                 UPDATE cards
                 SET due = {RESTORED_DUE_IF_ON_LOAN_SQL},
@@ -268,11 +264,12 @@ class CardsMixin(DeckLookupMixin):
                     did = ?,
                     mod = ?,
                     usn = -1
-                WHERE id IN ({placeholders})
+                WHERE id IN (:ids)
                 """,
-                (did, int(time.time()), *ids),
-            ).rowcount
-        return {"moved": int(updated), "card_ids": ids, "deck": deck}
+                ids,
+                (did, int(time.time())),
+            )
+        return {"moved": updated, "card_ids": ids, "deck": deck}
 
     def set_card_flag(self, card_ids: list[int], flag: int) -> dict[str, JSONValue]:
         if flag < 0 or flag > 7:
@@ -281,24 +278,26 @@ class CardsMixin(DeckLookupMixin):
         if not ids:
             return {"updated": 0, "card_ids": []}
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(ids))
-            updated = conn.execute(
-                f"UPDATE cards SET flags = ?, mod = ?, usn = -1 WHERE id IN ({placeholders})",
-                (flag, int(time.time()), *ids),
-            ).rowcount
-        return {"updated": int(updated), "card_ids": ids, "flag": flag}
+            updated = self._write_for_ids(
+                conn,
+                "UPDATE cards SET flags = ?, mod = ?, usn = -1 WHERE id IN (:ids)",
+                ids,
+                (flag, int(time.time())),
+            )
+        return {"updated": updated, "card_ids": ids, "flag": flag}
 
     def bury_cards(self, card_ids: list[int]) -> dict[str, JSONValue]:
         ids = sorted({int(cid) for cid in card_ids if int(cid) > 0})
         if not ids:
             return {"buried": 0, "card_ids": []}
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(ids))
-            updated = conn.execute(
-                f"UPDATE cards SET queue = -2, mod = ?, usn = -1 WHERE id IN ({placeholders})",
-                (int(time.time()), *ids),
-            ).rowcount
-        return {"buried": int(updated), "card_ids": ids}
+            updated = self._write_for_ids(
+                conn,
+                "UPDATE cards SET queue = -2, mod = ?, usn = -1 WHERE id IN (:ids)",
+                ids,
+                (int(time.time()),),
+            )
+        return {"buried": updated, "card_ids": ids}
 
     def unbury_cards(
         self, deck: str | None = None, *, card_ids: list[int] | None = None
@@ -311,45 +310,31 @@ class CardsMixin(DeckLookupMixin):
                 ids = sorted({int(cid) for cid in card_ids if int(cid) > 0})
                 if not ids:
                     return {"unburied": 0, "card_ids": []}
-                placeholders = ", ".join(["?"] * len(ids))
-                updated = conn.execute(
+                updated = self._write_for_ids(
+                    conn,
                     f"""
                     UPDATE cards
                     SET queue = {queue_from_type_sql()},
                     mod = ?, usn = -1
-                    WHERE queue IN (-2, -3) AND id IN ({placeholders})
+                    WHERE queue IN (-2, -3) AND id IN (:ids)
                     """,
-                    (now_sec, *ids),
-                ).rowcount
-                return {"unburied": int(updated), "card_ids": ids}
-            if deck is None:
-                updated = conn.execute(
-                    f"""
-                    UPDATE cards
-                    SET queue = {queue_from_type_sql()},
-                    mod = ?, usn = -1
-                    WHERE queue IN (-2, -3)
-                    """,
+                    ids,
                     (now_sec,),
-                ).rowcount
-                return {"unburied": int(updated), "scope": "all"}
-
-            found = self._deck_subtree(conn, deck)
-            if found is None:
-                return {"unburied": 0, "deck": deck}
-            dids = [int(r["id"]) for r in found.rows]
-
-            placeholders = ", ".join(["?"] * len(dids))
+                )
+                return {"unburied": updated, "card_ids": ids}
+            did_filter, params = self._deck_filter(conn, deck)
             updated = conn.execute(
                 f"""
                 UPDATE cards
                 SET queue = {queue_from_type_sql()},
                 mod = ?, usn = -1
-                WHERE queue IN (-2, -3) AND did IN ({placeholders})
+                WHERE queue IN (-2, -3) {did_filter}
                 """,
-                (now_sec, *dids),
+                (now_sec, *params),
             ).rowcount
-            return {"unburied": int(updated), "deck": deck}
+            if deck is None:
+                return {"unburied": updated, "scope": "all"}
+            return {"unburied": updated, "deck": deck}
 
     def reschedule_cards(self, card_ids: list[int], days: int) -> dict[str, JSONValue]:
         if days < 0:
@@ -361,17 +346,18 @@ class CardsMixin(DeckLookupMixin):
         with self._connect_write() as conn:
             today = self._timing(conn, int(time.time())).days_elapsed
             target_due = today + days
-            placeholders = ", ".join(["?"] * len(ids))
-            updated = conn.execute(
+            updated = self._write_for_ids(
+                conn,
                 f"""
                 UPDATE cards
                 SET type = 2, queue = 2, due = ?, ivl = ?, {LEAVE_FILTERED_DECK_SQL},
                     mod = ?, usn = -1
-                WHERE id IN ({placeholders})
+                WHERE id IN (:ids)
                 """,
-                (target_due, max(1, days), int(time.time()), *ids),
-            ).rowcount
-        return {"rescheduled": int(updated), "card_ids": ids, "days": days}
+                ids,
+                (target_due, max(1, days), int(time.time())),
+            )
+        return {"rescheduled": updated, "card_ids": ids, "days": days}
 
     def reset_cards(self, card_ids: list[int]) -> dict[str, JSONValue]:
         ids = sorted({int(cid) for cid in card_ids if int(cid) > 0})
@@ -426,45 +412,25 @@ class CardsMixin(DeckLookupMixin):
             return {"updated": 0, "card_ids": []}
 
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(normalized_ids))
-            existing_rows = conn.execute(
-                f"SELECT id FROM cards WHERE id IN ({placeholders})",
-                tuple(normalized_ids),
-            ).fetchall()
-            existing_ids = [int(row["id"]) for row in existing_rows]
+            existing_ids = [
+                int(row["id"])
+                for row in self._rows_for_ids(
+                    conn, "SELECT id FROM cards WHERE id IN (:ids)", normalized_ids
+                )
+            ]
             if not existing_ids:
                 return {"updated": 0, "card_ids": []}
 
-            existing_placeholders = ", ".join(["?"] * len(existing_ids))
-            now_sec = int(time.time())
-            if suspended:
-                conn.execute(
-                    (
-                        "UPDATE cards SET queue = -1, mod = ?, usn = -1 "
-                        f"WHERE id IN ({existing_placeholders})"
-                    ),
-                    (now_sec, *existing_ids),
-                )
-                return {
-                    "updated": len(existing_ids),
-                    "suspended": len(existing_ids),
-                    "card_ids": existing_ids,
-                }
-
-            conn.execute(
-                f"""
-                UPDATE cards
-                SET
-                    queue = {queue_from_type_sql()},
-                    mod = ?,
-                    usn = -1
-                WHERE id IN ({existing_placeholders})
-                """,
-                (now_sec, *existing_ids),
+            queue = "-1" if suspended else queue_from_type_sql()
+            self._write_for_ids(
+                conn,
+                f"UPDATE cards SET queue = {queue}, mod = ?, usn = -1 WHERE id IN (:ids)",
+                existing_ids,
+                (int(time.time()),),
             )
             return {
                 "updated": len(existing_ids),
-                "unsuspended": len(existing_ids),
+                "suspended" if suspended else "unsuspended": len(existing_ids),
                 "card_ids": existing_ids,
             }
 

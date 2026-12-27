@@ -13,6 +13,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import batched
 from pathlib import Path
 from typing import cast
 
@@ -314,6 +315,37 @@ class ConnectionMixin(CodecMixin):
         # _search_context() / _timing(). Kept as the small public-ish probe.
         with self._connect() as conn:
             return self._timing(conn, now_sec).days_elapsed
+
+    @staticmethod
+    def _execute_id_batches(
+        conn: sqlite3.Connection,
+        sql: str,
+        ids: list[int],
+        params: tuple[int, ...] = (),
+    ) -> Iterator[sqlite3.Cursor]:
+        """Expand one trailing IN (:ids) per batch, on the caller's connection.
+
+        Only placeholders are interpolated. Bind any fixed parameters before
+        the IDs and leave transaction boundaries to the caller.
+        """
+        for batch in batched(ids, SQL_IN_CHUNK):
+            marks = ", ".join("?" for _ in batch)
+            yield conn.execute(sql.replace(":ids", marks), (*params, *batch))
+
+    def _rows_for_ids(
+        self, conn: sqlite3.Connection, sql: str, ids: list[int]
+    ) -> Iterator[sqlite3.Row]:
+        for cursor in self._execute_id_batches(conn, sql, ids):
+            yield from cursor
+
+    def _write_for_ids(
+        self,
+        conn: sqlite3.Connection,
+        sql: str,
+        ids: list[int],
+        params: tuple[int, ...] = (),
+    ) -> int:
+        return sum(cursor.rowcount for cursor in self._execute_id_batches(conn, sql, ids, params))
 
     def _insert_graves(self, conn: sqlite3.Connection, oids: list[int], grave_type: int) -> None:
         if not oids:
