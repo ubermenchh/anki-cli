@@ -1,37 +1,75 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from dataclasses import field as _dc_field
 
 _FIELD_RE = re.compile(r"\{\{([A-Za-z0-9_ ]+)\}\}")
-_SECTION_RE = re.compile(r"\{\{([#^])([A-Za-z0-9_ ]+)\}\}(.*?)\{\{/\2\}\}", re.DOTALL)
-_CLOZE_RE = re.compile(r"\{\{c(\d+)::(.*?)(?:::(.*?))?\}\}", re.DOTALL)
+_SECTION_TAG_RE = re.compile(r"\{\{([#^/])([A-Za-z0-9_ ]+)\}\}")
+_CLOZE_OPEN_RE = re.compile(r"\{\{c(\d+)::")
+_CLOZE_FIELD_RE = re.compile(r"\{\{cloze:([A-Za-z0-9_ ]+)\}\}")
 
 
 def _field_value(fields: dict[str, str], name: str) -> str:
     return str(fields.get(name.strip(), ""))
 
 
+def _flatten_chunks(root: list[object]) -> str:
+    parts: list[str] = []
+    pending: list[object] = [root]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
+    return "".join(parts)
+
+
 def _render_sections(template: str, fields: dict[str, str]) -> str:
-    text = template
-    while True:
-        changed = False
+    if "{{" not in template:
+        return template
 
-        def repl(match: re.Match[str]) -> str:
-            nonlocal changed
-            changed = True
-            mode = match.group(1)
-            key = match.group(2).strip()
-            body = match.group(3)
+    # Single-pass stack renderer: each frame holds (mode, raw_key, open_tag, chunks).
+    # Appending child chunk lists directly (instead of extending/joining per pop)
+    # keeps deeply nested sections strictly O(n) with no recursion limit.
+    root: list[object] = []
+    stack: list[tuple[str, str, str, list[object]]] = [("", "", "", root)]
+    pos = 0
+
+    for match in _SECTION_TAG_RE.finditer(template):
+        start, end = match.span()
+        if start > pos:
+            stack[-1][3].append(template[pos:start])
+        pos = end
+
+        kind = match.group(1)
+        raw_key = match.group(2)
+        raw_tag = match.group(0)
+
+        if kind in ("#", "^"):
+            stack.append((kind, raw_key, raw_tag, []))
+        elif len(stack) > 1 and stack[-1][1] == raw_key:
+            mode, key, _, body_chunks = stack.pop()
             has_value = bool(_field_value(fields, key).strip())
-            if mode == "#":
-                return body if has_value else ""
-            return "" if has_value else body
+            keep = has_value if mode == "#" else not has_value
+            if keep and body_chunks:
+                stack[-1][3].append(body_chunks)
+        else:
+            stack[-1][3].append(raw_tag)
 
-        text = _SECTION_RE.sub(repl, text)
-        if not changed:
-            return text
+    if pos < len(template):
+        stack[-1][3].append(template[pos:])
+
+    # Unclosed sections remain verbatim with their already-evaluated body.
+    while len(stack) > 1:
+        _, _, open_tag, body_chunks = stack.pop()
+        stack[-1][3].append(open_tag)
+        if body_chunks:
+            stack[-1][3].append(body_chunks)
+
+    return _flatten_chunks(root)
 
 
 def _render_fields(template: str, fields: dict[str, str], front_side: str | None) -> str:
@@ -44,12 +82,57 @@ def _render_fields(template: str, fields: dict[str, str], front_side: str | None
     return _FIELD_RE.sub(repl, template)
 
 
-def _render_cloze_field(value: str, *, reveal: bool, cloze_index: int | None) -> str:
-    def repl(match: re.Match[str]) -> str:
-        idx = int(match.group(1))
-        answer = match.group(2)
-        hint = match.group(3) or ""
+def iter_cloze_indices(text: str) -> Iterator[int]:
+    """Yield the cloze number ``N`` for each ``{{cN::...}}`` deletion in linear time."""
+    if "{{c" not in text:
+        return
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _CLOZE_OPEN_RE.search(text, pos)
+        if match is None:
+            return
+        close = text.find("}}", match.end())
+        if close == -1:
+            return
+        yield int(match.group(1))
+        pos = close + 2
 
+
+def has_cloze(text: str) -> bool:
+    """Return True if ``text`` contains at least one ``{{cN::...}}`` deletion."""
+    if "{{c" not in text:
+        return False
+    match = _CLOZE_OPEN_RE.search(text)
+    return match is not None and text.find("}}", match.end()) != -1
+
+
+def replace_clozes(text: str, repl: Callable[[int, str, str], str]) -> str:
+    """Linear-time replacement for ``{{cN::answer[::hint]}}`` deletions."""
+    if "{{c" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _CLOZE_OPEN_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        close = text.find("}}", match.end())
+        if close == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : match.start()])
+        inner = text[match.end() : close]
+        answer, sep, hint = inner.partition("::")
+        out.append(repl(int(match.group(1)), answer, hint if sep else ""))
+        pos = close + 2
+    return "".join(out)
+
+
+def _render_cloze_field(value: str, *, reveal: bool, cloze_index: int | None) -> str:
+    def repl(idx: int, answer: str, hint: str) -> str:
         if cloze_index is not None and idx != cloze_index:
             return answer
 
@@ -62,7 +145,7 @@ def _render_cloze_field(value: str, *, reveal: bool, cloze_index: int | None) ->
             return f"[{hint}]"
         return "[...]"
 
-    return _CLOZE_RE.sub(repl, value)
+    return replace_clozes(value, repl)
 
 
 def render_template(
@@ -81,7 +164,7 @@ def render_template(
         raw = _field_value(fields, field_name)
         return _render_cloze_field(raw, reveal=reveal_cloze, cloze_index=cloze_index)
 
-    text = re.sub(r"\{\{cloze:([A-Za-z0-9_ ]+)\}\}", cloze_field_repl, text)
+    text = _CLOZE_FIELD_RE.sub(cloze_field_repl, text)
     return text.strip()
 
 
@@ -136,26 +219,54 @@ def _tokens(template: str):
 
     pos = 0
     n = len(text)
+    no_handle_end = False
+    no_comment_end = False
+    start_len = len(start_tag)
+    end_len = len(end_tag)
+    comment_start_len = len(_COMMENT_START)
+    comment_end_len = len(_COMMENT_END)
+
     while pos < n:
         i = pos
-        found = None
+        found: tuple[int, int, str, str] | None = None
         while i < n:
-            if text.startswith(start_tag, i):
-                close = text.find(end_tag, i + len(start_tag))
-                if close != -1:
-                    found = (i, close + len(end_tag), "handle", text[i + len(start_tag) : close])
-                    break
-            if text.startswith(_COMMENT_START, i):
-                close = text.find(_COMMENT_END, i + len(_COMMENT_START))
+            next_handle = -1 if no_handle_end else text.find(start_tag, i)
+            next_comment = -1 if no_comment_end else text.find(_COMMENT_START, i)
+            if next_handle == -1:
+                no_handle_end = True
+            if next_comment == -1:
+                no_comment_end = True
+            if next_handle == -1 and next_comment == -1:
+                break
+
+            if next_handle != -1 and (next_comment == -1 or next_handle <= next_comment):
+                close = text.find(end_tag, next_handle + start_len)
                 if close != -1:
                     found = (
-                        i,
-                        close + len(_COMMENT_END),
-                        "comment",
-                        text[i + len(_COMMENT_START) : close],
+                        next_handle,
+                        close + end_len,
+                        "handle",
+                        text[next_handle + start_len : close],
                     )
                     break
-            i += 1
+                no_handle_end = True
+                if next_comment == -1:
+                    break
+                i = next_handle + 1
+            else:
+                close = text.find(_COMMENT_END, next_comment + comment_start_len)
+                if close != -1:
+                    found = (
+                        next_comment,
+                        close + comment_end_len,
+                        "comment",
+                        text[next_comment + comment_start_len : close],
+                    )
+                    break
+                no_comment_end = True
+                if next_handle == -1:
+                    break
+                i = next_comment + 1
         if found is None:
             yield "text", text[pos:]
             return

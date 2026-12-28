@@ -389,6 +389,50 @@ def test_field_checksum_srcless_media_tag_is_linear(tmp_path: Path) -> None:
     assert time.perf_counter() - t0 < 0.5
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # ASCII-only case folding must preserve character offsets when Unicode
+        # characters whose ``str.lower()`` expands in length precede a tag.
+        ("\u0130<style>body{}</style>Q", "\u0130Q"),
+        ("\u0130<script>alert(1)</script>Q", "\u0130Q"),
+        ('\u0130<IMG SRC="x.png">Q', "\u0130 x.png Q"),
+        ('<img alt="a>b" src="x.png">', " x.png "),
+        ('<img alt="a<b" src="x.png">', " x.png "),
+        ("<image src='x.png'>Q", "Q"),
+        ('<img data-src="x.png">', " x.png "),
+        ('<img mydata="x.png">Q', "Q"),
+        ("<!-- unclosed <b>hi</b>", "hi"),
+    ],
+)
+def test_strip_html_preserving_media_filenames_edge_cases(raw: str, expected: str) -> None:
+    from anki_cli.db.codec import strip_html_preserving_media_filenames
+
+    assert strip_html_preserving_media_filenames(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "<" * 16_000,
+        "<!--" * 8_000,
+        "<style>" * 4_000,
+        "<script>" * 4_000,
+        '<img src="x" ' * 4_000,
+        "<img a=b " * 4_000 + ">",
+        "<img " + 'src="a" ' * 4_000,
+        '<img "' * 4_000 + ">",
+    ],
+)
+def test_strip_html_preserving_media_filenames_is_linear(payload: str) -> None:
+    """Adversarial unclosed tags/comments/media tags must strip in O(n) time."""
+    from anki_cli.db.codec import strip_html_preserving_media_filenames
+
+    t0 = time.perf_counter()
+    strip_html_preserving_media_filenames(payload)
+    assert time.perf_counter() - t0 < 0.5
+
+
 def test_add_note_rejects_csum_duplicate_across_markup(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
