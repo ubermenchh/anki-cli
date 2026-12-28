@@ -45,6 +45,22 @@ def test_get_notes_matches_get_note_and_skips_missing(tmp_path: Path) -> None:
         store.get_note(555)
 
 
+@pytest.mark.parametrize(
+    ("sql", "params"),
+    [
+        ("SELECT 1", ()),
+        ("SELECT 1 IN (:ids) OR 2 IN (:ids)", ()),
+        ("SELECT 1 IN (:ids) AND ? = 1", (1,)),
+        ("SELECT ? IN (:ids)", ()),
+        ("SELECT 1 IN (:ids)", (1,)),
+    ],
+)
+def test_invalid_batch_bindings(tmp_path: Path, sql: str, params: tuple[int, ...]) -> None:
+    store = _store(tmp_path, 0)
+    with store._connect() as conn, pytest.raises(ValueError, match=":ids"):
+        list(store._execute_id_batches(conn, sql, [], params))
+
+
 def test_batches_larger_than_one_sql_chunk(tmp_path: Path) -> None:
     n = SQL_IN_CHUNK * 2 + 7
     store = _store(tmp_path, n)

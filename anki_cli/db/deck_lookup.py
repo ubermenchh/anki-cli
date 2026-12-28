@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 import betterproto
 
-from anki_cli.db.connection import ConnectionMixin
+from anki_cli.db.connection import SQL_IN_CHUNK, ConnectionMixin
 from anki_cli.db.deck_names import DECK_SEP_NATIVE, deck_human_to_native, deck_native_to_human
 from anki_cli.models.output import JSONValue
 from anki_cli.proto.anki.deck_config import DeckConfigConfig
@@ -102,7 +102,7 @@ class DeckLookupMixin(ConnectionMixin):
         self,
         conn: sqlite3.Connection,
         deck: str | None,
-    ) -> tuple[str, tuple[str, ...]]:
+    ) -> tuple[str, tuple[int, ...] | tuple[str, ...]]:
         """``AND did IN (...)`` for the deck and its children, like Anki's deck
         list and ``deck:`` search: ``--deck Japanese`` covers ``Japanese::Core``."""
         if deck is None:
@@ -110,7 +110,21 @@ class DeckLookupMixin(ConnectionMixin):
 
         bounds = self._subtree_bounds(conn, deck)
         if bounds is None:
-            return " AND did IN (-1)", ()
+            return " AND 1 = 0", ()
+
+        rows = conn.execute(
+            f"SELECT id FROM decks WHERE {_SUBTREE_WHERE} LIMIT ?",
+            (*bounds, SQL_IN_CHUNK + 1),
+        ).fetchall()
+        if not rows:
+            return " AND 1 = 0", ()
+        if len(rows) == 1:
+            # Let ix_cards_sched supply the due order for a leaf deck.
+            return " AND did = ?", (int(rows[0]["id"]),)
+        if len(rows) <= SQL_IN_CHUNK:
+            ids = tuple(int(row["id"]) for row in rows)
+            marks = ", ".join("?" for _ in ids)
+            return f" AND did IN ({marks})", ids
 
         # Keep one global ORDER BY / LIMIT without binding an ID per child.
         return f" AND did IN (SELECT id FROM decks WHERE {_SUBTREE_WHERE})", bounds
