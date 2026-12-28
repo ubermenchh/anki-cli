@@ -397,12 +397,22 @@ def test_field_checksum_srcless_media_tag_is_linear(tmp_path: Path) -> None:
         ("\u0130<style>body{}</style>Q", "\u0130Q"),
         ("\u0130<script>alert(1)</script>Q", "\u0130Q"),
         ('\u0130<IMG SRC="x.png">Q', "\u0130 x.png Q"),
+        ('<source src="s.mp3">', " s.mp3 "),
+        ("<img src=foo bar=1>Q", " foo Q"),
         ('<img alt="a>b" src="x.png">', " x.png "),
         ('<img alt="a<b" src="x.png">', " x.png "),
+        ('<img title=1<2 src="a.png">', " a.png "),
+        ('<img foo <img src="a.png">', " a.png "),
+        ('<img src="a> <img src=b.png> "', ' "a   b.png  "'),
+        ('<img src="a>b"', ' "a b"'),
         ("<image src='x.png'>Q", "Q"),
         ('<img data-src="x.png">', " x.png "),
         ('<img mydata="x.png">Q', "Q"),
         ("<!-- unclosed <b>hi</b>", "hi"),
+        ("<style><b>hi</b>", "hi"),
+        ("<script><b>hi</b>", "hi"),
+        ("<STYLE>p{}</STYLE>Q", "Q"),
+        ("<SCRIPT>x()</SCRIPT>Q", "Q"),
     ],
 )
 def test_strip_html_preserving_media_filenames_edge_cases(raw: str, expected: str) -> None:
@@ -412,24 +422,24 @@ def test_strip_html_preserving_media_filenames_edge_cases(raw: str, expected: st
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "expected"),
     [
-        "<" * 16_000,
-        "<!--" * 8_000,
-        "<style>" * 4_000,
-        "<script>" * 4_000,
-        '<img src="x" ' * 4_000,
-        "<img a=b " * 4_000 + ">",
-        "<img " + 'src="a" ' * 4_000,
-        '<img "' * 4_000 + ">",
+        ("<" * 16_000, "<" * 16_000),
+        ("<!--" * 8_000, "<!--" * 8_000),
+        ("<style>" * 4_000, ""),
+        ("<script>" * 4_000, ""),
+        ('<img src="x" ' * 4_000, '<img src="x" ' * 4_000),
+        ("<img a=b " * 4_000 + ">", ""),
+        ("<img " + 'src="a" ' * 4_000, "<img " + 'src="a" ' * 4_000),
+        ('<img "' * 4_000 + ">", ""),
     ],
 )
-def test_strip_html_preserving_media_filenames_is_linear(payload: str) -> None:
+def test_strip_html_preserving_media_filenames_is_linear(payload: str, expected: str) -> None:
     """Adversarial unclosed tags/comments/media tags must strip in O(n) time."""
     from anki_cli.db.codec import strip_html_preserving_media_filenames
 
     t0 = time.perf_counter()
-    strip_html_preserving_media_filenames(payload)
+    assert strip_html_preserving_media_filenames(payload) == expected
     assert time.perf_counter() - t0 < 0.5
 
 

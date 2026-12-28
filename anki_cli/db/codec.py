@@ -48,17 +48,23 @@ def _replace_media_tags_linear(text: str) -> str:
     Replaces ``<img|audio|video|object|source ... src|data=...>`` with the
     attribute value surrounded by spaces. Output matches the rslib regex on
     valid HTML; like the previous regex, unbalanced quotes inside a media tag
-    are an accepted divergence in exchange for guaranteed O(n) scanning.
+    are an accepted divergence in exchange for guaranteed O(n) scanning (note
+    that an unbalanced quote in one media tag can pair with quotes in later
+    tags, since quoted attributes are allowed to span ``>``).
     """
+    last_gt = text.rfind(">")
+    if last_gt == -1:
+        return text
+
     low = text.translate(_ASCII_LOWER)
     n = len(text)
     out: list[str] = []
     i = 0
-    no_gt = False
+    no_quote_before_gt = {'"': False, "'": False}
 
     while i < n:
-        lt = text.find("<", i)
-        if lt == -1 or no_gt:
+        lt = text.find("<", i, last_gt)
+        if lt == -1:
             out.append(text[i:])
             break
 
@@ -84,12 +90,10 @@ def _replace_media_tags_linear(text: str) -> str:
         # Start at least one character after the tag name (matching ``+?``).
         first_char_consumed = False
 
-        while pos < n:
+        while pos <= last_gt:
             ch = text[pos]
             if ch == ">":
                 pos += 1
-                break
-            if ch == "<":
                 break
             if ch == '"' or ch == "'":
                 close_q = text.find(ch, pos + 1)
@@ -115,20 +119,25 @@ def _replace_media_tags_linear(text: str) -> str:
                     if val_start < n:
                         vch = text[val_start]
                         if vch == '"' or vch == "'":
-                            close_q = text.find(vch, val_start + 1)
-                            if close_q > val_start + 1:
+                            close_q = (
+                                -1
+                                if no_quote_before_gt[vch]
+                                else text.find(vch, val_start + 1, last_gt)
+                            )
+                            if close_q == -1:
+                                no_quote_before_gt[vch] = True
+                            elif close_q > val_start + 1:
                                 gt = text.find(">", close_q + 1)
-                                if gt == -1:
-                                    no_gt = True
-                                    break
                                 matched_val = text[val_start + 1 : close_q]
                                 matched_end = gt + 1
                                 break
+                        # Fall through on empty/unclosed quotes to match the
+                        # unquoted regex branch.
                         if vch not in (" ", ">"):
-                            gt = text.find(">", val_start + 1)
-                            if gt == -1:
-                                no_gt = True
+                            if val_start + 1 > last_gt:
+                                pos = n
                                 break
+                            gt = text.find(">", val_start + 1)
                             sp = text.find(" ", val_start + 1, gt)
                             end_val = sp if sp != -1 else gt
                             matched_val = text[val_start:end_val]
@@ -137,10 +146,11 @@ def _replace_media_tags_linear(text: str) -> str:
 
             pos += 1
             first_char_consumed = True
+        else:
+            # Ran past last_gt (e.g. a quoted attribute spanned past it): no
+            # closing '>' remains anywhere in the tail.
+            pos = n
 
-        if no_gt:
-            out.append(text[i:])
-            break
         if matched_end != -1:
             out.append(text[i:lt])
             out.append(f" {matched_val} ")

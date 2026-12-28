@@ -196,9 +196,22 @@ def test_parse_unclosed_delimiters_preceding_valid_tokens() -> None:
     ]
 
 
-@pytest.mark.parametrize("payload", ["{{" * 8_000, "<!--" * 8_000])
-def test_parse_template_is_linear_on_unclosed_delimiters(payload: str) -> None:
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ("{{" * 8_000, [("text", "{{" * 8_000)]),
+        ("<!--" * 8_000, [("text", "<!--" * 8_000)]),
+        ("{{" * 8_000 + "<!-- c -->", [("text", "{{" * 8_000), ("comment", " c ")]),
+        ("<!--" * 8_000 + "{{Front}}", [("text", "<!--" * 8_000), ("replacement", "Front")]),
+        ("{{=<% %>=}}" + "<%" * 8_000 + "<!-- c -->", [("text", "<%" * 8_000), ("comment", " c ")]),
+        ("{{a}}" * 8_000 + "<!-- c -->", [("replacement", "a")] * 8_000 + [("comment", " c ")]),
+        ("<!--x-->" * 8_000 + "{{a}}", [("comment", "x")] * 8_000 + [("replacement", "a")]),
+    ],
+)
+def test_parse_template_is_linear_on_mixed_and_unclosed_delimiters(
+    payload: str, expected: list[tuple[str, str]]
+) -> None:
     t0 = time.perf_counter()
     nodes = parse_template(payload)
     assert time.perf_counter() - t0 < 0.5
-    assert [(n.kind, n.key) for n in nodes] == [("text", payload)]
+    assert [(n.kind, n.key) for n in nodes] == expected

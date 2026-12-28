@@ -2,7 +2,12 @@ import time
 
 import pytest
 
-from anki_cli.core.template import has_cloze, render_template, replace_clozes
+from anki_cli.core.template import (
+    has_cloze,
+    iter_cloze_indices,
+    render_template,
+    replace_clozes,
+)
 
 
 def test_render_template_replaces_plain_fields() -> None:
@@ -97,6 +102,11 @@ def test_render_template_same_name_nested_and_unclosed_sections() -> None:
     assert render_template(nested, {"a": "1"}) == "123"
     assert render_template(nested, {"a": ""}) == ""
 
+    # Unclosed inner section must not block an outer closing tag.
+    outer_with_unclosed_inner = "{{#A}}secret{{#B}}text{{/A}}"
+    assert render_template(outer_with_unclosed_inner, {"A": "", "B": "1"}) == ""
+    assert render_template(outer_with_unclosed_inner, {"A": "1", "B": "1"}) == "secret{{#B}}text"
+
     assert render_template("{{#a}}open", {"a": "1"}) == "{{#a}}open"
     assert render_template("{{#a}}open", {"a": ""}) == "{{#a}}open"
     assert render_template("{{/a}}stray", {"a": "1"}) == "{{/a}}stray"
@@ -116,6 +126,11 @@ def test_render_template_sections_are_linear_when_deeply_nested() -> None:
     assert render_template(nested_with_text, {"a": "1"}) == "x" * n
     assert time.perf_counter() - t0 < 0.5
 
+    # Repeated sections over a huge whitespace field must memoize truthiness.
+    t0 = time.perf_counter()
+    assert render_template("{{#a}}x{{/a}}" * 4_000, {"a": " " * 100_000}) == ""
+    assert time.perf_counter() - t0 < 0.5
+
 
 def test_render_template_cloze_edge_cases_and_linear_scaling() -> None:
     assert (
@@ -125,10 +140,20 @@ def test_render_template_cloze_edge_cases_and_linear_scaling() -> None:
     assert render_template("{{cloze:Text}}", {"Text": "{{c1::a::}}"}, reveal_cloze=False) == "[...]"
     assert has_cloze("{{c1::a}}") is True
     assert has_cloze("{{c1::unclosed") is False
+    assert has_cloze("}} {{c1::unclosed") is False
     assert replace_clozes("{{c1::a}} {{c2::b::h}}", lambda i, a, h: f"{i}:{a}:{h}") == "1:a: 2:b:h"
+    assert list(iter_cloze_indices("{{c1::a}} {{c2::b}} {{c3::unclosed")) == [1, 2]
+
+    # Oversized (>u16 / >4,300-digit) cloze numbers must not crash int().
+    huge = "{{c" + "1" * 4_301 + "::answer}}"
+    assert has_cloze(huge) is False
+    assert list(iter_cloze_indices(f"{huge} {{{{c2::ok}}}}")) == [2]
+    assert replace_clozes(huge, lambda _i, a, _h: a) == huge
+    assert list(iter_cloze_indices("{{c65535::ok}} {{c65536::skip}}")) == [65535]
 
     payload = "{{c1::" * 4_000
     t0 = time.perf_counter()
     assert render_template("{{cloze:Text}}", {"Text": payload}, cloze_index=1) == payload
     assert has_cloze(payload) is False
+    assert list(iter_cloze_indices(payload)) == []
     assert time.perf_counter() - t0 < 0.5
