@@ -341,3 +341,45 @@ def test_anki_data_roots_linux_without_xdg(
         home / ".var" / "app" / "net.ankiweb.Anki" / "data" / "Anki2",
         home / "snap" / "anki" / "current" / ".local" / "share" / "Anki2",
     ]
+
+
+def test_discover_collections_prefers_anki2_over_anki21b_and_skips_non_sqlite_anki21b(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Anki2"
+    profile_both = root / "User 1"
+    profile_both.mkdir(parents=True)
+    db_live = profile_both / "collection.anki2"
+    db_export = profile_both / "collection.anki21b"
+    db_live.write_bytes(b"SQLite format 3\x00" + b"\x00" * 16)
+    db_export.write_bytes(b"\x28\xb5\x2f\xfd" + b"zstd-payload")
+
+    profile_only_zstd = root / "User 2"
+    profile_only_zstd.mkdir(parents=True)
+    (profile_only_zstd / "collection.anki21b").write_bytes(b"\x28\xb5\x2f\xfd" + b"zstd")
+
+    monkeypatch.setattr(detect_mod, "_anki_data_roots", lambda: [root])
+
+    candidates = detect_mod._discover_collections(None)
+    assert candidates == [db_live]
+    assert detect_mod._pick_collection(candidates, "User 1") == db_live
+
+
+def test_discover_collections_ignores_unreadable_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "unreadable"
+    root.mkdir()
+    real_iterdir = Path.iterdir
+
+    def failing_iterdir(self: Path):
+        if self == root:
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", failing_iterdir)
+    monkeypatch.setattr(detect_mod, "_anki_data_roots", lambda: [root])
+
+    assert detect_mod._discover_collections(None) == []

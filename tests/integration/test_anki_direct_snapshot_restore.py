@@ -170,7 +170,7 @@ def test_restore_card_state_does_not_delete_synced_revlog_row(
     # would diverge from AnkiWeb because revlog deletions never propagate.
     _insert_revlog_row(db_path, row_id=5000, cid=100, usn=7)
 
-    result = store.restore_card_state({"id": 100, "revlog_id": 5000})
+    result = store.restore_card_state({"id": 100, "did": 1, "revlog_id": 5000})
 
     assert result == {"card_id": 100, "restored": True, "revlog_deleted": 0}
     assert [r["id"] for r in _revlog_rows(db_path)] == [5000]
@@ -182,7 +182,7 @@ def test_restore_card_state_revlog_id_scoped_to_card(tmp_path: Path) -> None:
     # The recorded revlog id belongs to a different card.
     _insert_revlog_row(db_path, row_id=5000, cid=200)
 
-    result = store.restore_card_state({"id": 100, "revlog_id": 5000})
+    result = store.restore_card_state({"id": 100, "did": 1, "revlog_id": 5000})
 
     assert result == {"card_id": 100, "restored": True, "revlog_deleted": 0}
     assert [r["id"] for r in _revlog_rows(db_path)] == [5000]
@@ -194,7 +194,7 @@ def test_restore_card_state_ignores_non_int_revlog_id(tmp_path: Path) -> None:
     _insert_revlog_row(db_path, row_id=5000, cid=100)
 
     for bad in (True, "5000", 5000.0, None):
-        result = store.restore_card_state({"id": 100, "revlog_id": bad})
+        result = store.restore_card_state({"id": 100, "did": 1, "revlog_id": bad})
         assert result == {"card_id": 100, "restored": True, "revlog_deleted": 0}
 
     assert [r["id"] for r in _revlog_rows(db_path)] == [5000]
@@ -353,3 +353,19 @@ def test_restore_leaves_revlog_row_that_synced_after_the_review(
 
     assert restore["revlog_deleted"] == 0
     assert [r["id"] for r in _revlog_rows(db_path)] == [result["revlog_id"]]
+
+
+@pytest.mark.parametrize("bad_did", [None, 0, -5, "1", True])
+def test_restore_card_state_rejects_missing_or_invalid_did(
+    tmp_path: Path,
+    bad_did: Any,
+) -> None:
+    store, db_path = _make_store_with_cards_revlog(tmp_path)
+    snapshot: dict[str, Any] = {"id": 100}
+    if bad_did is not None:
+        snapshot["did"] = bad_did
+
+    with pytest.raises(ValueError, match="did"):
+        store.restore_card_state(snapshot)
+
+    assert _card_row(db_path, 100)["did"] == 1

@@ -159,9 +159,28 @@ def _ankiconnect_reachable(url: str, allow_non_localhost: bool = False) -> bool:
     return _ankiconnect_version(url, allow_non_localhost) is not None
 
 
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _is_usable_collection_file(db_path: Path, filename: str) -> bool:
+    """Return True if ``db_path`` exists and is not a non-SQLite ``.anki21b`` export."""
+    try:
+        if not db_path.is_file():
+            return False
+        if filename == "collection.anki21b":
+            size = db_path.stat().st_size
+            if size > 0:
+                with db_path.open("rb") as fh:
+                    if fh.read(len(_SQLITE_MAGIC)) != _SQLITE_MAGIC:
+                        return False
+    except OSError:
+        return False
+    return True
+
+
 def _discover_collections(col_override: Path | None) -> list[Path]:
     """Candidate collection DBs: the explicit override, else every
-    ``<root>/<profile>/collection.anki21b|.anki2`` under the Anki data roots.
+    ``<root>/<profile>/collection.anki2|.anki21b`` under the Anki data roots.
     Pure discovery — no decisions, no raises."""
     if col_override is not None:
         resolved = col_override.expanduser().resolve()
@@ -171,12 +190,20 @@ def _discover_collections(col_override: Path | None) -> list[Path]:
     for root in _anki_data_roots():
         if not root.exists():
             continue
-        for profile_dir in sorted(root.iterdir()):
-            if not profile_dir.is_dir():
+        try:
+            entries = sorted(root.iterdir())
+        except OSError:
+            continue
+        for profile_dir in entries:
+            try:
+                is_dir = profile_dir.is_dir()
+            except OSError:
                 continue
-            for filename in ("collection.anki21b", "collection.anki2"):
+            if not is_dir:
+                continue
+            for filename in ("collection.anki2", "collection.anki21b"):
                 db_path = profile_dir / filename
-                if db_path.exists():
+                if _is_usable_collection_file(db_path, filename):
                     candidates.append(db_path)
     return candidates
 

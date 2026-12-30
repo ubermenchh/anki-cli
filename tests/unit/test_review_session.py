@@ -209,3 +209,24 @@ def test_undo_and_preview_need_the_direct_backend(tmp_path: Path) -> None:
 
 def test_preview_lists_the_four_ratings(tmp_path: Path) -> None:
     assert [i["ease"] for i in _session(DirectBackend(), tmp_path).preview(3)] == [1, 2, 3, 4]
+
+
+def test_undo_preserves_snapshot_when_restore_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = DirectBackend()
+    session = _session(backend, tmp_path)
+    session.answer(7, 3)
+
+    def fail_restore(snapshot: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("Anki Desktop running")
+
+    monkeypatch.setattr(backend, "restore_card_state", fail_restore)
+
+    with pytest.raises(RuntimeError, match="Anki Desktop running"):
+        session.undo()
+
+    # The undo item must still be present in undo.json after a failed restore.
+    preserved = session.undo_store.pop(collection="/tmp/col.anki2")
+    assert preserved is not None
+    assert preserved.card_id == 7

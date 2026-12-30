@@ -51,13 +51,13 @@ def test_anki_process_running_macos_paths(monkeypatch: pytest.MonkeyPatch) -> No
         raise FileNotFoundError
 
     monkeypatch.setattr(subprocess, "run", raise_missing)
-    assert lock_mod.anki_process_running_macos() is False
+    assert lock_mod.anki_process_running_macos() is True
 
     def raise_timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd="pgrep", timeout=2)
 
     monkeypatch.setattr(subprocess, "run", raise_timeout)
-    assert lock_mod.anki_process_running_macos() is False
+    assert lock_mod.anki_process_running_macos() is True
 
 
 def test_anki_process_running_windows_paths(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,13 +79,13 @@ def test_anki_process_running_windows_paths(monkeypatch: pytest.MonkeyPatch) -> 
         raise FileNotFoundError
 
     monkeypatch.setattr(subprocess, "run", raise_missing)
-    assert lock_mod.anki_process_running_windows() is False
+    assert lock_mod.anki_process_running_windows() is True
 
     def raise_timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd="tasklist", timeout=3)
 
     monkeypatch.setattr(subprocess, "run", raise_timeout)
-    assert lock_mod.anki_process_running_windows() is False
+    assert lock_mod.anki_process_running_windows() is True
 
 
 def test_anki_process_running_linux_returns_false_when_proc_missing(
@@ -246,3 +246,62 @@ def test_sqlite_write_locked_true_when_other_connection_holds_immediate_lock(
     finally:
         locker.execute("ROLLBACK")
         locker.close()
+
+
+def test_anki_process_running_linux_ignores_concurrent_anki_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proc_root = tmp_path / "proc"
+    pid_cli = proc_root / "5001"
+    pid_cli.mkdir(parents=True)
+    (pid_cli / "comm").write_text("anki\n", encoding="utf-8")
+    (pid_cli / "cmdline").write_bytes(
+        b"/home/u/.venv/bin/python3\x00/home/u/.venv/bin/anki\x00deck:list\x00"
+    )
+
+    pid_mod = proc_root / "5002"
+    pid_mod.mkdir(parents=True)
+    (pid_mod / "comm").write_text("python3\n", encoding="utf-8")
+    (pid_mod / "cmdline").write_bytes(b"python3\x00-m\x00anki_cli\x00deck:list\x00")
+
+    _patch_proc_root(monkeypatch, proc_root)
+    monkeypatch.setattr(lock_mod.os, "getpid", lambda: 99999)
+
+    assert lock_mod.anki_process_running_linux() is False
+
+
+def test_anki_process_running_macos_matches_app_bundle_and_excludes_self(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return SimpleNamespace(returncode=0, stdout=f"{lock_mod.os.getpid()}\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert lock_mod.anki_process_running_macos() is False
+    assert r"Anki\.app/Contents/MacOS/" in " ".join(str(x) for x in captured["cmd"])
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="12345\n"),
+    )
+    monkeypatch.setattr(lock_mod.os, "getpid", lambda: 99999)
+    assert lock_mod.anki_process_running_macos() is True
+
+
+def test_anki_process_running_windows_passes_errors_replace_and_fails_closed_on_nonzero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_kwargs: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(stdout="", returncode=1)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert lock_mod.anki_process_running_windows() is True
+    assert captured_kwargs.get("errors") == "replace"
