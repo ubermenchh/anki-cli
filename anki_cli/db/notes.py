@@ -8,7 +8,6 @@ import sqlite3
 import time
 
 from anki_cli.db.codec import strip_html_preserving_media_filenames
-from anki_cli.db.connection import SQL_IN_CHUNK
 from anki_cli.db.deck_lookup import DeckLookupMixin
 from anki_cli.db.errors import DuplicateNoteError, EmptyNoteError, NoteRejectedError
 from anki_cli.db.notetypes import NotetypesMixin
@@ -54,15 +53,12 @@ class NotesMixin(NotetypesMixin, DeckLookupMixin):
 
         rows: dict[int, sqlite3.Row] = {}
         with self._connect() as conn:
-            for lo in range(0, len(ids), SQL_IN_CHUNK):
-                chunk = ids[lo : lo + SQL_IN_CHUNK]
-                marks = ",".join("?" * len(chunk))
-                sql = (
-                    "SELECT id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data "
-                    f"FROM notes WHERE id IN ({marks})"
-                )
-                for row in conn.execute(sql, chunk):
-                    rows[int(row["id"])] = row
+            sql = (
+                "SELECT id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data "
+                "FROM notes WHERE id IN (:ids)"
+            )
+            for row in self._rows_for_ids(conn, sql, ids):
+                rows[int(row["id"])] = row
 
         return [self._note_dict(rows[i]) for i in ids if i in rows]
 
@@ -411,12 +407,12 @@ class NotesMixin(NotetypesMixin, DeckLookupMixin):
             }
 
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(normalized_ids))
-            existing_rows = conn.execute(
-                f"SELECT id FROM notes WHERE id IN ({placeholders})",
-                tuple(normalized_ids),
-            ).fetchall()
-            existing_ids = [int(row["id"]) for row in existing_rows]
+            existing_ids = [
+                int(row["id"])
+                for row in self._rows_for_ids(
+                    conn, "SELECT id FROM notes WHERE id IN (:ids)", normalized_ids
+                )
+            ]
             if not existing_ids:
                 return {
                     "requested": len(normalized_ids),
@@ -427,28 +423,21 @@ class NotesMixin(NotetypesMixin, DeckLookupMixin):
 
             existing_set = set(existing_ids)
             missing_ids = [nid for nid in normalized_ids if nid not in existing_set]
-            note_placeholders = ", ".join(["?"] * len(existing_ids))
-
-            card_rows = conn.execute(
-                f"SELECT id FROM cards WHERE nid IN ({note_placeholders})",
-                tuple(existing_ids),
-            ).fetchall()
-            card_ids = [int(row["id"]) for row in card_rows]
+            card_ids = [
+                int(row["id"])
+                for row in self._rows_for_ids(
+                    conn, "SELECT id FROM cards WHERE nid IN (:ids)", existing_ids
+                )
+            ]
 
             self._insert_graves(conn, card_ids, grave_type=0)
             self._insert_graves(conn, existing_ids, grave_type=1)
 
-            deleted_cards = int(
-                conn.execute(
-                    f"DELETE FROM cards WHERE nid IN ({note_placeholders})",
-                    tuple(existing_ids),
-                ).rowcount
+            deleted_cards = self._write_for_ids(
+                conn, "DELETE FROM cards WHERE nid IN (:ids)", existing_ids
             )
-            deleted_notes = int(
-                conn.execute(
-                    f"DELETE FROM notes WHERE id IN ({note_placeholders})",
-                    tuple(existing_ids),
-                ).rowcount
+            deleted_notes = self._write_for_ids(
+                conn, "DELETE FROM notes WHERE id IN (:ids)", existing_ids
             )
 
         return {
@@ -467,11 +456,9 @@ class NotesMixin(NotetypesMixin, DeckLookupMixin):
         lower_to_canonical = {tag.lower(): tag for tag in normalized_tags}
 
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(normalized_note_ids))
-            rows = conn.execute(
-                f"SELECT id, tags FROM notes WHERE id IN ({placeholders})",
-                tuple(normalized_note_ids),
-            ).fetchall()
+            rows = self._rows_for_ids(
+                conn, "SELECT id, tags FROM notes WHERE id IN (:ids)", normalized_note_ids
+            )
 
             now_sec = int(time.time())
             updates: list[tuple[str, int, int]] = []
@@ -502,11 +489,9 @@ class NotesMixin(NotetypesMixin, DeckLookupMixin):
         removals = {tag.lower() for tag in normalized_tags}
 
         with self._connect_write() as conn:
-            placeholders = ", ".join(["?"] * len(normalized_note_ids))
-            rows = conn.execute(
-                f"SELECT id, tags FROM notes WHERE id IN ({placeholders})",
-                tuple(normalized_note_ids),
-            ).fetchall()
+            rows = self._rows_for_ids(
+                conn, "SELECT id, tags FROM notes WHERE id IN (:ids)", normalized_note_ids
+            )
 
             now_sec = int(time.time())
             updates: list[tuple[str, int, int]] = []

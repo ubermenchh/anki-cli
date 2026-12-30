@@ -94,6 +94,14 @@ def test_get_due_counts_deck_filter_includes_children_like_anki(tmp_path: Path) 
     }
 
 
+def test_leaf_filter_uses_one_id_and_missing_deck_matches_no_card(tmp_path: Path) -> None:
+    store = _make_store(tmp_path, decks=[(-1, "Other"), (2, "Leaf")], cards=[(1, -1, 0, 1)])
+    with store._connect() as conn:
+        # A single did lets ix_cards_sched supply due order without a temporary sort.
+        assert store._deck_filter(conn, "Leaf") == (" AND did = ?", (2,))
+    assert store.get_due_counts(deck="Missing")["total"] == 0
+
+
 def test_get_due_counts_deck_filter_escapes_like_metacharacters(tmp_path: Path) -> None:
     store = _make_store(
         tmp_path,

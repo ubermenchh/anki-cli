@@ -11,8 +11,9 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from itertools import batched
 from pathlib import Path
 from typing import cast
 
@@ -24,7 +25,7 @@ from anki_cli.db.errors import (
     DirectWriteBlockedError,
     UnsupportedCollectionError,
 )
-from anki_cli.db.search_sql import SearchContext
+from anki_cli.db.search_sql import SearchContext, SQLParam
 from anki_cli.db.timing import (
     DEFAULT_ROLLOVER_HOUR,
     SchedTiming,
@@ -314,6 +315,46 @@ class ConnectionMixin(CodecMixin):
         # _search_context() / _timing(). Kept as the small public-ish probe.
         with self._connect() as conn:
             return self._timing(conn, now_sec).days_elapsed
+
+    @staticmethod
+    def _execute_id_batches(
+        conn: sqlite3.Connection,
+        sql: str,
+        ids: Sequence[int],
+        params: Sequence[SQLParam] = (),
+    ) -> Iterator[sqlite3.Cursor]:
+        """Expand one trailing IN (:ids) per batch, on the caller's connection.
+
+        Callers deduplicate IDs, bind fixed parameters before the IDs and
+        own the transaction. Only placeholders are interpolated.
+        """
+        before, separator, after = sql.partition(":ids")
+        if not separator or ":ids" in after:
+            raise ValueError("SQL must contain exactly one :ids placeholder")
+        if "?" in after:
+            raise ValueError("All fixed parameters must precede :ids")
+        expected = before.count("?")
+        if expected != len(params):
+            raise ValueError(f"Expected {expected} fixed parameters before :ids, got {len(params)}")
+
+        for batch in batched(ids, SQL_IN_CHUNK):
+            marks = ", ".join("?" for _ in batch)
+            yield conn.execute(f"{before}{marks}{after}", (*params, *batch))
+
+    def _rows_for_ids(
+        self, conn: sqlite3.Connection, sql: str, ids: list[int]
+    ) -> Iterator[sqlite3.Row]:
+        for cursor in self._execute_id_batches(conn, sql, ids):
+            yield from cursor
+
+    def _write_for_ids(
+        self,
+        conn: sqlite3.Connection,
+        sql: str,
+        ids: list[int],
+        params: Sequence[SQLParam] = (),
+    ) -> int:
+        return sum(cursor.rowcount for cursor in self._execute_id_batches(conn, sql, ids, params))
 
     def _insert_graves(self, conn: sqlite3.Connection, oids: list[int], grave_type: int) -> None:
         if not oids:
