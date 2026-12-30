@@ -3,6 +3,8 @@ in rslib/src/template.rs (requirements()) and template::field_is_empty."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from anki_cli.core.template import (
@@ -179,3 +181,37 @@ def test_remove_field_rewrites_like_rslib() -> None:
 )
 def test_field_is_empty_matches_rslib_regex(text: str, empty: bool) -> None:
     assert field_is_empty(text) is empty
+
+
+def test_parse_unclosed_delimiters_preceding_valid_tokens() -> None:
+    nodes_after_comment = parse_template("<!-- {{Front}}")
+    assert [(n.kind, n.key) for n in nodes_after_comment] == [
+        ("text", "<!-- "),
+        ("replacement", "Front"),
+    ]
+    nodes_after_handle = parse_template("{{<!-- c -->")
+    assert [(n.kind, n.key) for n in nodes_after_handle] == [
+        ("text", "{{"),
+        ("comment", " c "),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ("{{" * 8_000, [("text", "{{" * 8_000)]),
+        ("<!--" * 8_000, [("text", "<!--" * 8_000)]),
+        ("{{" * 8_000 + "<!-- c -->", [("text", "{{" * 8_000), ("comment", " c ")]),
+        ("<!--" * 8_000 + "{{Front}}", [("text", "<!--" * 8_000), ("replacement", "Front")]),
+        ("{{=<% %>=}}" + "<%" * 8_000 + "<!-- c -->", [("text", "<%" * 8_000), ("comment", " c ")]),
+        ("{{a}}" * 8_000 + "<!-- c -->", [("replacement", "a")] * 8_000 + [("comment", " c ")]),
+        ("<!--x-->" * 8_000 + "{{a}}", [("comment", "x")] * 8_000 + [("replacement", "a")]),
+    ],
+)
+def test_parse_template_is_linear_on_mixed_and_unclosed_delimiters(
+    payload: str, expected: list[tuple[str, str]]
+) -> None:
+    t0 = time.perf_counter()
+    nodes = parse_template(payload)
+    assert time.perf_counter() - t0 < 0.5
+    assert [(n.kind, n.key) for n in nodes] == expected

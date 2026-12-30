@@ -25,38 +25,207 @@ from anki_cli.proto.anki.notetypes import (
     NotetypeTemplateConfig,
 )
 
-# rslib ``HTML_MEDIA_TAGS``: ``<img src="x.png">`` and friends contribute their
-# filename to the checksum text; every other tag is dropped afterwards.
-# Output is byte-identical to the rslib regex on its test vectors; the one
-# accepted divergence is any quote character that is not part of a balanced
-# pair inside a media tag — e.g. the unquoted ``<img alt=Bob's src="a.png">``
-# (rslib keeps "a.png", this drops the tag), likewise the unbalanced
-# ``<img alt="a src=x.png>``. The quoted form ``alt="Bob's"`` is fine, and
-# Anki's editor always quotes, so this needs hand-written HTML.
-_CHECKSUM_MEDIA_TAG_RE = re.compile(
-    r"""
-    <\b(?:img|audio|video|object|source)\b
-    (?:[^>"']|"[^"]*"|'[^']*')+?  # disjoint alternatives: a quote char is only
-                                # consumable by the quoted branch, so a src-less
-                                # tag cannot enumerate 2**n splits of its attrs
-    \b(?:src|data)\b=
-    (?:
-        "([^"]+?)"[^>]*>
-        |'([^']+?)'[^>]*>
-        |([^ >]+?)(?:\x20[^>]*>|>)
-    )
-    """,
-    re.VERBOSE | re.IGNORECASE | re.DOTALL,
+# ASCII-only case-folding table so length and character offsets stay 1:1 with
+# the original string (``str.lower()`` can expand characters such as ``İ``).
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
 )
 
-# rslib ``HTML``: comments, style/script bodies, then any remaining tag.
-# ``<style[^>]*>`` is match-equivalent to ``<style.*?>`` (the first '>' ends the
-# tag either way) but single-parse — ``.*?`` was cubic on repeated unclosed
-# ``<style>``/``<script>`` tags.
-_CHECKSUM_HTML_TAG_RE = re.compile(
-    r"(<!--.*?-->)|(<style[^>]*>.*?</style>)|(<script[^>]*>.*?</script>)|(<.*?>)",
-    re.IGNORECASE | re.DOTALL,
-)
+# Media tag names whose ``src``/``data`` attribute contributes its filename to
+# the checksum text (rslib ``HTML_MEDIA_TAGS``).
+_MEDIA_TAG_NAMES = ("img", "audio", "video", "object", "source")
+_MEDIA_ATTR_NAMES = ("src", "data")
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch == "_" or ch.isalnum()
+
+
+def _replace_media_tags_linear(text: str) -> str:
+    """Linear-time replacement for rslib ``HTML_MEDIA_TAGS``.
+
+    Replaces ``<img|audio|video|object|source ... src|data=...>`` with the
+    attribute value surrounded by spaces. Output matches the rslib regex on
+    valid HTML; like the previous regex, unbalanced quotes inside a media tag
+    are an accepted divergence in exchange for guaranteed O(n) scanning (note
+    that an unbalanced quote in one media tag can pair with quotes in later
+    tags, since quoted attributes are allowed to span ``>``).
+    """
+    last_gt = text.rfind(">")
+    if last_gt == -1:
+        return text
+
+    low = text.translate(_ASCII_LOWER)
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    no_quote_before_gt = {'"': False, "'": False}
+
+    while i < n:
+        lt = text.find("<", i, last_gt)
+        if lt == -1:
+            out.append(text[i:])
+            break
+
+        tag_len = 0
+        for name in _MEDIA_TAG_NAMES:
+            if low.startswith(name, lt + 1):
+                after = lt + 1 + len(name)
+                if after < n and not _is_word_char(text[after]):
+                    tag_len = len(name)
+                    break
+
+        if tag_len == 0:
+            out.append(text[i : lt + 1])
+            i = lt + 1
+            continue
+
+        # Scan the tag body forward once: disjointly advance across unquoted
+        # chars and quoted strings, looking for ``\b(?:src|data)\b=`` followed
+        # by a non-empty value and closing ``>``.
+        pos = lt + 1 + tag_len
+        matched_end = -1
+        matched_val = ""
+        # Start at least one character after the tag name (matching ``+?``).
+        first_char_consumed = False
+
+        while pos <= last_gt:
+            ch = text[pos]
+            if ch == ">":
+                pos += 1
+                break
+            if ch == '"' or ch == "'":
+                close_q = text.find(ch, pos + 1)
+                if close_q == -1:
+                    # Last occurrence of this quote in the entire string; emit
+                    # through it so no subsequent iteration rescans to EOF.
+                    pos += 1
+                    break
+                pos = close_q + 1
+                first_char_consumed = True
+                continue
+
+            if first_char_consumed and not _is_word_char(text[pos - 1]):
+                attr_len = 0
+                for attr in _MEDIA_ATTR_NAMES:
+                    end_attr = pos + len(attr)
+                    if low.startswith(attr, pos) and end_attr < n and text[end_attr] == "=":
+                        attr_len = len(attr)
+                        break
+
+                if attr_len:
+                    val_start = pos + attr_len + 1
+                    if val_start < n:
+                        vch = text[val_start]
+                        if vch == '"' or vch == "'":
+                            close_q = (
+                                -1
+                                if no_quote_before_gt[vch]
+                                else text.find(vch, val_start + 1, last_gt)
+                            )
+                            if close_q == -1:
+                                no_quote_before_gt[vch] = True
+                            elif close_q > val_start + 1:
+                                gt = text.find(">", close_q + 1)
+                                matched_val = text[val_start + 1 : close_q]
+                                matched_end = gt + 1
+                                break
+                        # Fall through on empty/unclosed quotes to match the
+                        # unquoted regex branch.
+                        if vch not in (" ", ">"):
+                            if val_start + 1 > last_gt:
+                                pos = n
+                                break
+                            gt = text.find(">", val_start + 1)
+                            sp = text.find(" ", val_start + 1, gt)
+                            end_val = sp if sp != -1 else gt
+                            matched_val = text[val_start:end_val]
+                            matched_end = gt + 1
+                            break
+
+            pos += 1
+            first_char_consumed = True
+        else:
+            # Ran past last_gt (e.g. a quoted attribute spanned past it): no
+            # closing '>' remains anywhere in the tail.
+            pos = n
+
+        if matched_end != -1:
+            out.append(text[i:lt])
+            out.append(f" {matched_val} ")
+            i = matched_end
+        else:
+            out.append(text[i:pos])
+            i = pos
+
+    return "".join(out)
+
+
+def _strip_html_tags_linear(text: str) -> str:
+    """Linear-time replacement for rslib ``HTML`` tag/comment/style/script removal.
+
+    Match-equivalent to ``(<!--.*?-->)|(<style[^>]*>.*?</style>)|
+    (<script[^>]*>.*?</script>)|(<.*?>)`` (case-insensitive, DOTALL) without
+    quadratic rescanning on unclosed delimiters.
+    """
+    low = text.translate(_ASCII_LOWER)
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    no_comment_end = False
+    no_style_end = False
+    no_script_end = False
+    no_gt = False
+
+    while i < n:
+        lt = text.find("<", i)
+        if lt == -1:
+            out.append(text[i:])
+            break
+        out.append(text[i:lt])
+
+        if not no_comment_end and text.startswith("<!--", lt):
+            end = text.find("-->", lt + 4)
+            if end != -1:
+                i = end + 3
+                continue
+            no_comment_end = True
+
+        if not no_style_end and not no_gt and low.startswith("<style", lt):
+            gt = text.find(">", lt + 6)
+            if gt == -1:
+                no_gt = True
+            else:
+                end = low.find("</style>", gt + 1)
+                if end != -1:
+                    i = end + 8
+                    continue
+                no_style_end = True
+
+        if not no_script_end and not no_gt and low.startswith("<script", lt):
+            gt = text.find(">", lt + 7)
+            if gt == -1:
+                no_gt = True
+            else:
+                end = low.find("</script>", gt + 1)
+                if end != -1:
+                    i = end + 9
+                    continue
+                no_script_end = True
+
+        if not no_gt:
+            gt = text.find(">", lt + 1)
+            if gt != -1:
+                i = gt + 1
+                continue
+            no_gt = True
+
+        out.append(text[lt:])
+        break
+
+    return "".join(out)
+
 
 # rslib ``decode_entities``: htmlescape::decode_html is all-or-nothing — any
 # malformed entity (bare '&', unknown name, bad numeric escape) errs and the
@@ -108,15 +277,11 @@ def strip_html_preserving_media_filenames(text: str) -> str:
     removed, and entities are decoded. ``<b>Q</b>`` therefore checksums
     identically to ``Q``.
     """
-
-    def _media_filename(match: re.Match[str]) -> str:
-        return " " + "".join(group or "" for group in match.groups()) + " "
-
     # Mirrors rslib's borrowed-Cow fast path: no markup → nothing to strip.
     stripped = text
     if "<" in stripped:
-        stripped = _CHECKSUM_MEDIA_TAG_RE.sub(_media_filename, stripped)
-        stripped = _CHECKSUM_HTML_TAG_RE.sub("", stripped)
+        stripped = _replace_media_tags_linear(stripped)
+        stripped = _strip_html_tags_linear(stripped)
     if "&" in stripped:
         stripped = _decode_entities_strict(stripped)
     return stripped

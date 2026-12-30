@@ -345,6 +345,24 @@ def test_cloze_answer_reveals_every_cloze() -> None:
     assert browse_mod._cloze_answer("{{c1::a}} and {{c2::b::hint}}") == "a and b"
 
 
+def test_cloze_helpers_are_linear_on_unclosed_delimiters() -> None:
+    import time
+
+    # Prefixing a valid cloze forces has_cloze() -> True so _cloze_question and
+    # _cloze_answer both run over the unclosed tail.
+    tail = "{{c1::" * 4_000
+    payload = "{{c1::ok}} " + tail
+    t0 = time.perf_counter()
+    front, back = browse_mod._extract_front_back({"fields": [payload, ""]})
+    assert time.perf_counter() - t0 < 0.5
+    assert front == "[...] " + tail
+    assert back == "ok " + tail
+
+    # >4,300-digit cloze indices must not crash browse rendering.
+    huge = "{{c" + "1" * 4_301 + "::answer}}"
+    assert browse_mod._extract_front_back({"fields": [huge, ""]}) == (huge, "")
+
+
 def test_front_back_for_cloze_notes_uses_the_cloze_view() -> None:
     card = {"fields": ["<b>{{c1::Mitochondria}}</b> make ATP", "Extra detail"]}
     front, back = browse_mod._extract_front_back(card)

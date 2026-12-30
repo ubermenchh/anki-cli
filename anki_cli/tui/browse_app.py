@@ -23,6 +23,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from anki_cli import __version__
+from anki_cli.core.template import has_cloze, replace_clozes
 
 from ._utils import due_day_label, relative_eta, to_int
 from .prompts import PromptScreen, TokenSuggester
@@ -249,16 +250,13 @@ def _extract_field_values(card: Mapping[str, Any]) -> list[str]:
     return []
 
 
-_CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::(.*?))?\}\}", re.S)
-
-
 def _cloze_question(text: str) -> str:
     """``{{c1::answer::hint}}`` -> ``[hint]`` / ``[...]``, as Anki's browser shows it."""
-    return _CLOZE_RE.sub(lambda m: f"[{m.group(2)}]" if m.group(2) else "[...]", text)
+    return replace_clozes(text, lambda _idx, _ans, hint: f"[{hint}]" if hint else "[...]")
 
 
 def _cloze_answer(text: str) -> str:
-    return _CLOZE_RE.sub(lambda m: m.group(1), text)
+    return replace_clozes(text, lambda _idx, ans, _hint: ans)
 
 
 def _extract_front_back(card: Mapping[str, Any]) -> tuple[str, str]:
@@ -267,7 +265,7 @@ def _extract_front_back(card: Mapping[str, Any]) -> tuple[str, str]:
     values = _extract_field_values(card)
     first = _strip_html_basic(values[0]) if len(values) > 0 else ""
     second = _strip_html_basic(values[1]) if len(values) > 1 else ""
-    if _CLOZE_RE.search(first):
+    if has_cloze(first):
         answer = _cloze_answer(first)
         return _cloze_question(first), f"{answer}\n\n{second}" if second else answer
     return first, second

@@ -9,10 +9,10 @@ import time
 from collections.abc import Iterator
 
 from anki_cli.core.template import (
-    _CLOZE_RE,
     SPECIAL_FIELDS,
     TemplateParseError,
     field_is_empty,
+    iter_cloze_indices,
     parse_template,
     remove_field_from_template,
     template_renders_with_fields,
@@ -668,9 +668,7 @@ class NotetypesMixin(ConnectionMixin):
         if is_cloze:
             text = "\n".join(field_values)
             # rslib parses the cloze number as u16; anything larger is not a cloze.
-            matches = {
-                int(m.group(1)) for m in _CLOZE_RE.finditer(text) if int(m.group(1)) <= 0xFFFF
-            }
+            matches = {idx for idx in iter_cloze_indices(text) if idx <= 0xFFFF}
             if not matches:
                 return [0] if ensure_not_empty else []
             return sorted({min(499, max(0, idx - 1)) for idx in matches})
