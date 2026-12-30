@@ -35,6 +35,11 @@ from anki_cli.db.search_sql import (
         # Leading whitespace inside the quotes exercises the separator shift.
         ('" deck:Lang"', FilterNode(kind="deck", value="Lang")),
         ('"  tag:x  "', FilterNode(kind="tag", value="x")),
+        # A word containing a quoted segment cannot be a boolean operator.
+        ('"not"', FilterNode(kind="text", value="not")),
+        ("'OR'", FilterNode(kind="text", value="OR")),
+        ('"And"', FilterNode(kind="text", value="And")),
+        ('n"ot"', FilterNode(kind="text", value="not")),
         # Prefix is case-insensitive; Anki's ``note:`` spelling is accepted.
         ("Deck:X", FilterNode(kind="deck", value="X")),
         ("NOTE:Basic", FilterNode(kind="notetype", value="Basic")),

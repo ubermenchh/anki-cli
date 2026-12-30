@@ -128,13 +128,15 @@ def tokenize(query: str) -> list[Token]:
             continue
 
         start = i
-        term, i, separator = _read_term(query, i)
+        term, i, separator, was_quoted = _read_term(query, i)
         if not term:
             continue
 
         upper = term.upper()
-        if upper == "OR":
-            kind: TokenKind = "OR"
+        if was_quoted:
+            kind: TokenKind = "TERM"
+        elif upper == "OR":
+            kind = "OR"
         elif upper == "AND":
             kind = "AND"
         elif upper == "NOT":
@@ -296,18 +298,20 @@ class _Parser:
         return token
 
 
-def _read_term(query: str, start: int) -> tuple[str, int, int | None]:
-    """Read one term; return ``(text, end, separator)``.
+def _read_term(query: str, start: int) -> tuple[str, int, int | None, bool]:
+    """Read one term; return ``(text, end, separator, was_quoted)``.
 
     ``separator`` is the index in ``text`` of the first colon that was not
     backslash-escaped (quotes do not protect a colon, matching Anki, where
     ``"deck:My Deck"`` is still a deck search and only ``\\:`` is literal).
+    A quoted segment prevents the term from becoming a boolean operator.
     """
     i = start
     length = len(query)
     out: list[str] = []
     out_len = 0
     separator: int | None = None
+    was_quoted = False
 
     while i < length:
         ch = query[i]
@@ -316,6 +320,7 @@ def _read_term(query: str, start: int) -> tuple[str, int, int | None]:
             break
 
         if ch in {"'", '"'}:
+            was_quoted = True
             quoted, i, quoted_sep = _read_quoted(query, i)
             if separator is None and quoted_sep is not None:
                 separator = out_len + quoted_sep
@@ -335,7 +340,7 @@ def _read_term(query: str, start: int) -> tuple[str, int, int | None]:
         out_len += 1
         i += 1
 
-    return "".join(out), i, separator
+    return "".join(out), i, separator, was_quoted
 
 
 def _read_quoted(query: str, start: int) -> tuple[str, int, int | None]:
