@@ -170,6 +170,9 @@ class SchedulingMixin(CardsMixin):
         card_id = snapshot.get("id")
         if not isinstance(card_id, int):
             raise ValueError("snapshot.id must be an int")
+        did = snapshot.get("did")
+        if not isinstance(did, int) or isinstance(did, bool) or did <= 0:
+            raise ValueError("snapshot.did must be a positive int")
 
         now_sec = int(time.time())
         with self._connect_write() as conn:
@@ -196,7 +199,7 @@ class SchedulingMixin(CardsMixin):
                 WHERE id = ?
                 """,
                 (
-                    int(snapshot.get("did") or 0),
+                    did,
                     # Older snapshots predate these keys; a card that was not in a
                     # filtered deck has both at 0.
                     int(snapshot.get("odid") or 0),

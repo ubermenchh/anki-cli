@@ -209,3 +209,103 @@ def test_undo_and_preview_need_the_direct_backend(tmp_path: Path) -> None:
 
 def test_preview_lists_the_four_ratings(tmp_path: Path) -> None:
     assert [i["ease"] for i in _session(DirectBackend(), tmp_path).preview(3)] == [1, 2, 3, 4]
+
+
+def test_undo_preserves_snapshot_when_restore_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = DirectBackend()
+    session = _session(backend, tmp_path)
+    session.answer(7, 3)
+
+    def fail_restore(snapshot: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("Anki Desktop running")
+
+    monkeypatch.setattr(backend, "restore_card_state", fail_restore)
+
+    with pytest.raises(RuntimeError, match="Anki Desktop running"):
+        session.undo()
+
+    # The undo item must still be present in undo.json after a failed restore.
+    preserved = session.undo_store.pop(collection="/tmp/col.anki2")
+    assert preserved is not None
+    assert preserved.card_id == 7
+
+
+class _PopOnlyStore:
+    """Custom undo store without peek/remove, exercising the fallback path."""
+
+    def __init__(self) -> None:
+        self.items: list[Any] = []
+
+    def push(self, item: Any, *, max_items: int = 50) -> None:
+        self.items.append(item)
+
+    def pop(self, *, collection: str) -> Any:
+        for idx in range(len(self.items) - 1, -1, -1):
+            if self.items[idx].collection == collection:
+                return self.items.pop(idx)
+        return None
+
+
+def test_undo_custom_store_without_peek_restores_and_requeues_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = DirectBackend()
+    store = _PopOnlyStore()
+    session = ReviewSession(backend, None, undo_store=store)
+    session.answer(7, 3)
+    assert len(store.items) == 1
+
+    def fail_restore(snapshot: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("restore failed")
+
+    monkeypatch.setattr(backend, "restore_card_state", fail_restore)
+    with pytest.raises(RuntimeError, match="restore failed"):
+        session.undo()
+    assert [item.card_id for item in store.items] == [7]
+
+    monkeypatch.setattr(backend, "restore_card_state", lambda snapshot: {"card_id": snapshot["id"]})
+    outcome = session.undo()
+    assert outcome is not None and outcome.item.card_id == 7
+    assert store.items == []
+    assert session.undo() is None
+
+
+def test_undo_reports_undo_log_write_failure_after_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = DirectBackend()
+    session = _session(backend, tmp_path)
+    session.answer(7, 3)
+
+    def fail_remove(item: Any) -> None:
+        raise OSError("read-only undo log")
+
+    monkeypatch.setattr(session.undo_store, "remove", fail_remove)
+    outcome = session.undo()
+
+    assert outcome is not None
+    assert outcome.item.card_id == 7
+    assert outcome.undo_error == "read-only undo log"
+    assert backend.restored
+
+
+def test_undo_removes_restored_item_not_newer_push(tmp_path: Path) -> None:
+    backend = DirectBackend()
+    session = _session(backend, tmp_path)
+    session.answer(7, 3)
+    store = session.undo_store
+    original_restore = backend.restore_card_state
+
+    def restore_and_push(snapshot: dict[str, Any]) -> dict[str, Any]:
+        result = original_restore(snapshot)
+        session.answer(8, 3)
+        return result
+
+    backend.restore_card_state = restore_and_push  # type: ignore[method-assign]
+    outcome = session.undo()
+
+    assert outcome is not None and outcome.item.card_id == 7
+    remaining = store.peek(collection="/tmp/col.anki2")
+    assert remaining is not None and remaining.card_id == 8

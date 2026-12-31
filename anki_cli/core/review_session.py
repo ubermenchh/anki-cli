@@ -13,6 +13,7 @@ session still picks cards (with the query-based approximation) and answers.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
@@ -63,6 +64,7 @@ class AnswerOutcome:
 class UndoOutcome:
     item: UndoItem
     result: Any
+    undo_error: str | None = None
 
 
 class ReviewSession:
@@ -149,10 +151,34 @@ class ReviewSession:
         snapshots."""
         if not self.introspects:
             raise IntrospectionUnavailableError("undo needs the direct backend")
+        peek = getattr(self.undo_store, "peek", None)
+        if callable(peek):
+            item = cast(UndoItem | None, peek(collection=self.collection))
+            if item is None:
+                return None
+            result = self.backend.restore_card_state(item.snapshot)
+            undo_error: str | None = None
+            try:
+                remove = getattr(self.undo_store, "remove", None)
+                if callable(remove):
+                    remove(item)
+                else:
+                    self.undo_store.pop(collection=self.collection)
+            except OSError as exc:
+                # The restore already committed; report the undo-log failure instead.
+                undo_error = str(exc)
+            return UndoOutcome(item, result, undo_error=undo_error)
+
         item = self.undo_store.pop(collection=self.collection)
         if item is None:
             return None
-        result = self.backend.restore_card_state(item.snapshot)
+        try:
+            result = self.backend.restore_card_state(item.snapshot)
+        except Exception:
+            if hasattr(self.undo_store, "push"):
+                with contextlib.suppress(OSError):
+                    self.undo_store.push(item)
+            raise
         return UndoOutcome(item, result)
 
     def preview(self, card_id: int) -> list[Any]:
