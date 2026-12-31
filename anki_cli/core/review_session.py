@@ -64,6 +64,7 @@ class AnswerOutcome:
 class UndoOutcome:
     item: UndoItem
     result: Any
+    undo_error: str | None = None
 
 
 class ReviewSession:
@@ -156,8 +157,17 @@ class ReviewSession:
             if item is None:
                 return None
             result = self.backend.restore_card_state(item.snapshot)
-            self.undo_store.pop(collection=self.collection)
-            return UndoOutcome(item, result)
+            undo_error: str | None = None
+            try:
+                remove = getattr(self.undo_store, "remove", None)
+                if callable(remove):
+                    remove(item)
+                else:
+                    self.undo_store.pop(collection=self.collection)
+            except OSError as exc:
+                # The restore already committed; report the undo-log failure instead.
+                undo_error = str(exc)
+            return UndoOutcome(item, result, undo_error=undo_error)
 
         item = self.undo_store.pop(collection=self.collection)
         if item is None:

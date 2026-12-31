@@ -13,8 +13,11 @@ This module deliberately imports nothing from ``anki_cli.backends`` so the
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -28,40 +31,73 @@ def _is_python_executable(name: str) -> bool:
     return any(name == prefix or name.startswith(prefix) for prefix in _PYTHON_NAMES)
 
 
-def _script_contains_marker(path_str: str, marker: bytes) -> bool | None:
-    """Inspect a script's leading bytes when readable; ``None`` if unavailable."""
+def _read_script_header(path_str: str, size: int = 512) -> bytes | None:
+    """Read the leading bytes of an absolute, same-UID regular file once.
+
+    Opens with ``O_NONBLOCK`` so a FIFO planted at that path cannot hang the
+    probe, and checks the opened descriptor itself (``fstat``) so the path
+    cannot be swapped between check and read. ``None`` when unavailable.
+    """
+    if not os.path.isabs(path_str):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd: int | None = None
     try:
-        path = Path(path_str)
-        if not path.is_file():
+        fd = os.open(path_str, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             return None
-        with path.open("rb") as fh:
-            return marker in fh.read(512)
+        return os.read(fd, size)
     except OSError:
         return None
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
-def _is_anki_cli_argv(argv: list[str]) -> bool:
-    """True when ``argv`` belongs to a Python ``anki-cli`` invocation."""
+def _is_anki_cli_script(header: bytes | None) -> bool:
+    return header is not None and b"anki_cli" in header and b"aqt" not in header
+
+
+def _is_anki_cli_argv(argv: list[str], *, allow_script_probe: bool = True) -> bool:
+    """True only when ``argv`` is positively identified as an ``anki-cli`` invocation.
+
+    Anything unreadable or ambiguous returns False so the caller keeps treating
+    the process as a possible Anki Desktop instance (fail closed).
+    """
     if not argv:
         return False
 
     lower_argv = [part.lower() for part in argv]
-    if any(tok == "anki_cli" or tok.startswith("anki_cli.") for tok in lower_argv):
-        return True
-
     argv0_name = Path(lower_argv[0]).name
-    if _is_python_executable(argv0_name):
-        for raw_arg, low_arg in zip(argv[1:], lower_argv[1:], strict=False):
-            if low_arg.startswith("-"):
-                continue
-            if Path(low_arg).name == "anki":
-                # Distro-packaged Anki Desktop can be a Python script importing aqt.
-                has_aqt = _script_contains_marker(raw_arg, b"aqt")
-                has_cli = _script_contains_marker(raw_arg, b"anki_cli")
-                return not (has_aqt and not has_cli)
-            break
 
-    return argv0_name == "anki" and _script_contains_marker(argv[0], b"anki_cli") is True
+    if _is_python_executable(argv0_name):
+        i = 1
+        while i < len(argv):
+            low = lower_argv[i]
+            if low == "-m" and i + 1 < len(lower_argv):
+                mod = lower_argv[i + 1]
+                return mod == "anki_cli" or mod.startswith("anki_cli.")
+            if low.startswith("-m") and len(low) > 2:
+                mod = low[2:]
+                return mod == "anki_cli" or mod.startswith("anki_cli.")
+            if low == "-c":
+                return False
+            if low in {"-w", "-x"}:
+                i += 2
+                continue
+            if low.startswith("-"):
+                i += 1
+                continue
+            if Path(low).name == "anki" and allow_script_probe:
+                return _is_anki_cli_script(_read_script_header(argv[i]))
+            return False
+        return False
+
+    if argv0_name == "anki" and allow_script_probe:
+        return _is_anki_cli_script(_read_script_header(argv[0]))
+    return False
 
 
 def anki_process_running() -> bool:
@@ -74,12 +110,15 @@ def anki_process_running() -> bool:
 
 def anki_process_running_linux() -> bool:
     proc_root = Path("/proc")
-    if not proc_root.exists():
-        return False
-
     current_pid = str(os.getpid())
 
-    for entry in proc_root.iterdir():
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        # Fail closed: an unreadable or missing /proc must not report the collection safe.
+        return True
+
+    for entry in entries:
         if not entry.name.isdigit() or entry.name == current_pid:
             continue
 
@@ -92,8 +131,13 @@ def anki_process_running_linux() -> bool:
                 raw = cmdline.read_bytes().split(b"\x00")
                 argv = [part.decode("utf-8", errors="ignore").strip() for part in raw if part]
 
-            if argv and _is_anki_cli_argv(argv):
-                continue
+            if argv:
+                try:
+                    same_uid = entry.stat().st_uid == os.getuid()
+                except OSError:
+                    same_uid = False
+                if _is_anki_cli_argv(argv, allow_script_probe=same_uid):
+                    continue
 
             if comm.exists():
                 name = comm.read_text(encoding="utf-8", errors="ignore").strip().lower()
@@ -119,7 +163,7 @@ def anki_process_running_linux() -> bool:
 def anki_process_running_macos() -> bool:
     try:
         result = subprocess.run(
-            ["pgrep", "-if", r"Anki\.app/Contents/MacOS/"],
+            ["ps", "-axo", "pid=,comm=,args="],
             capture_output=True,
             text=True,
             errors="replace",
@@ -129,18 +173,60 @@ def anki_process_running_macos() -> bool:
         # Fail closed: an inconclusive probe must not report the collection safe.
         return True
 
-    if result.returncode == 1:
-        return False
     if result.returncode != 0:
         return True
 
     stdout = getattr(result, "stdout", "") or ""
-    pids = [tok for tok in stdout.split() if tok.isdigit()]
-    if not pids:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
         return True
 
-    current_pid = str(os.getpid())
-    return any(pid != current_pid for pid in pids)
+    current_pid = os.getpid()
+    for line in lines:
+        parts = line.split(None, 1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid == current_pid:
+            continue
+        rest = parts[1].strip()
+        tokens = rest.split()
+        if not tokens:
+            continue
+        comm = tokens[0]
+        # ``args`` repeats the executable; fall back to ``comm`` when it does not.
+        argv = tokens[1:] if len(tokens) > 1 and tokens[1] == comm else tokens
+        if _is_anki_cli_argv(argv, allow_script_probe=True) or _is_anki_cli_argv(
+            tokens, allow_script_probe=True
+        ):
+            continue
+        if _looks_like_anki_desktop_macos(comm, rest):
+            return True
+
+    return False
+
+
+_MACOS_BUNDLE_RE = re.compile(r"Anki[^/]*\.app/Contents/MacOS/", re.IGNORECASE)
+
+
+def _looks_like_anki_desktop_macos(comm: str, text: str) -> bool:
+    """Match Anki Desktop on macOS: app bundles (including renamed or versioned
+    ones such as ``Anki-24.11.app``), ``AnkiProgramFiles`` launchers, and
+    processes whose executable is named ``anki`` (native, Python or aqt)."""
+    if Path(comm).name.lower() in _DESKTOP_NAMES:
+        return True
+    if _MACOS_BUNDLE_RE.search(text):
+        return True
+    lowered = text.lower()
+    if "ankiprogramfiles" in lowered:
+        return True
+    # Python/aqt launches: ``python3 -m aqt`` or a script under an ``aqt`` package dir.
+    toks = lowered.split()
+    if any(tok == "aqt" or tok.startswith("aqt.") for tok in toks):
+        return True
+    if any("/aqt/" in tok for tok in toks):
+        return True
+    return any(Path(tok).name.lower() in _DESKTOP_NAMES for tok in text.split())
 
 
 def anki_process_running_windows() -> bool:

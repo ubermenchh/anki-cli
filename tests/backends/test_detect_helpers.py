@@ -352,17 +352,23 @@ def test_discover_collections_prefers_anki2_over_anki21b_and_skips_non_sqlite_an
     profile_both.mkdir(parents=True)
     db_live = profile_both / "collection.anki2"
     db_export = profile_both / "collection.anki21b"
+    # Both files are valid SQLite databases, so only the filename order decides.
     db_live.write_bytes(b"SQLite format 3\x00" + b"\x00" * 16)
-    db_export.write_bytes(b"\x28\xb5\x2f\xfd" + b"zstd-payload")
+    db_export.write_bytes(b"SQLite format 3\x00" + b"\x00" * 16)
 
     profile_only_zstd = root / "User 2"
     profile_only_zstd.mkdir(parents=True)
     (profile_only_zstd / "collection.anki21b").write_bytes(b"\x28\xb5\x2f\xfd" + b"zstd")
 
+    profile_only_sqlite = root / "User 3"
+    profile_only_sqlite.mkdir(parents=True)
+    db_sqlite_21b = profile_only_sqlite / "collection.anki21b"
+    db_sqlite_21b.write_bytes(b"SQLite format 3\x00" + b"\x00" * 16)
+
     monkeypatch.setattr(detect_mod, "_anki_data_roots", lambda: [root])
 
     candidates = detect_mod._discover_collections(None)
-    assert candidates == [db_live]
+    assert candidates == [db_live, db_export, db_sqlite_21b]
     assert detect_mod._pick_collection(candidates, "User 1") == db_live
 
 

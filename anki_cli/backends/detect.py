@@ -162,17 +162,17 @@ def _ankiconnect_reachable(url: str, allow_non_localhost: bool = False) -> bool:
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
-def _is_usable_collection_file(db_path: Path, filename: str) -> bool:
+def _is_usable_collection_file(db_path: Path) -> bool:
     """Return True if ``db_path`` exists and is not a non-SQLite ``.anki21b`` export."""
     try:
         if not db_path.is_file():
             return False
-        if filename == "collection.anki21b":
-            size = db_path.stat().st_size
-            if size > 0:
-                with db_path.open("rb") as fh:
-                    if fh.read(len(_SQLITE_MAGIC)) != _SQLITE_MAGIC:
-                        return False
+        if db_path.name == "collection.anki21b":
+            with db_path.open("rb") as fh:
+                header = fh.read(len(_SQLITE_MAGIC))
+            # Empty files keep the previous behaviour and stay candidates.
+            if header and header != _SQLITE_MAGIC:
+                return False
     except OSError:
         return False
     return True
@@ -188,8 +188,6 @@ def _discover_collections(col_override: Path | None) -> list[Path]:
 
     candidates: list[Path] = []
     for root in _anki_data_roots():
-        if not root.exists():
-            continue
         try:
             entries = sorted(root.iterdir())
         except OSError:
@@ -203,7 +201,7 @@ def _discover_collections(col_override: Path | None) -> list[Path]:
                 continue
             for filename in ("collection.anki2", "collection.anki21b"):
                 db_path = profile_dir / filename
-                if _is_usable_collection_file(db_path, filename):
+                if _is_usable_collection_file(db_path):
                     candidates.append(db_path)
     return candidates
 

@@ -172,3 +172,89 @@ def test_default_undo_store_is_isolated_to_tmp_path(tmp_path) -> None:
 
     assert store._path.is_relative_to(tmp_path)
     assert store._path.exists()
+
+
+def _write_items(path, items) -> None:
+    path.write_text(json.dumps({"version": 1, "items": items}), encoding="utf-8")
+
+
+def _entry(collection: str, card_id: int, snapshot=None) -> dict[str, Any]:
+    return {
+        "collection": collection,
+        "card_id": card_id,
+        "snapshot": {"id": card_id} if snapshot is None else snapshot,
+        "created_at_epoch_ms": card_id,
+    }
+
+
+def test_peek_is_non_destructive_and_lifo(tmp_path) -> None:
+    path = tmp_path / "undo.json"
+    _write_items(path, [_entry("col-A", 1), _entry("col-A", 2)])
+    store = UndoStore(path=path)
+    before = path.read_text(encoding="utf-8")
+
+    first = store.peek(collection="col-A")
+    second = store.peek(collection="col-A")
+
+    assert first is not None and first.card_id == 2
+    assert second == first
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_peek_is_scoped_to_collection(tmp_path) -> None:
+    path = tmp_path / "undo.json"
+    _write_items(path, [_entry("col-A", 1), _entry("col-B", 2)])
+    store = UndoStore(path=path)
+
+    item_a = store.peek(collection="col-A")
+    item_b = store.peek(collection="col-B")
+    assert item_a is not None and item_a.card_id == 1
+    assert item_b is not None and item_b.card_id == 2
+    assert store.peek(collection="col-C") is None
+
+
+def test_peek_skips_malformed_entries(tmp_path) -> None:
+    path = tmp_path / "undo.json"
+    _write_items(
+        path,
+        [
+            _entry("col-A", 1),
+            "garbage",
+            _entry("col-A", 2, snapshot="not-a-dict"),
+        ],
+    )
+    store = UndoStore(path=path)
+
+    item = store.peek(collection="col-A")
+    assert item is not None and item.card_id == 1
+
+    _write_items(path, [_entry("col-A", 3, snapshot="not-a-dict")])
+    assert store.peek(collection="col-A") is None
+
+
+def test_remove_deletes_matching_item_from_the_end(tmp_path) -> None:
+    path = tmp_path / "undo.json"
+    _write_items(
+        path,
+        [
+            _entry("col-A", 1),
+            _entry("col-A", 2),
+            _entry("col-B", 9),
+            _entry("col-A", 2, snapshot="not-a-dict"),
+        ],
+    )
+    store = UndoStore(path=path)
+    target = store.peek(collection="col-A")
+    assert target is not None and target.card_id == 2
+
+    # A newer entry for the same collection arrives after the peek.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["items"].append(_entry("col-A", 3))
+    _write_items(path, data["items"])
+
+    store.remove(target)
+
+    remaining = json.loads(path.read_text(encoding="utf-8"))["items"]
+    assert [e["card_id"] if isinstance(e, dict) else e for e in remaining] == [1, 9, 2, 3]
+    newest = store.peek(collection="col-A")
+    assert newest is not None and newest.card_id == 3
