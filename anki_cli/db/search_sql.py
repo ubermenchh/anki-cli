@@ -36,7 +36,6 @@ _IS_VALUES = {"new", "learn", "review", "due", "suspended", "buried"}
 _PROP_PATTERN = re.compile(r"^(ivl|due|reps|lapses)(<=|>=|=|<|>)(-?\d+)$", re.IGNORECASE)
 _PROP_COLUMNS = {
     "ivl": "ivl",
-    "due": "due",
     "reps": "reps",
     "lapses": "lapses",
 }
@@ -598,7 +597,7 @@ def _compile_card_filter(node: FilterNode, *, ctx: SearchContext) -> _Clause:
         return _Clause(where="(c.flags & 7) = ?", params=[int(node.value)])
 
     if node.kind == "prop":
-        prop_sql, prop_params = _prop_clause(node, alias="c")
+        prop_sql, prop_params = _prop_clause(node, ctx=ctx, alias="c")
         return _Clause(where=prop_sql, params=prop_params)
 
     raise ValueError(f"Unsupported card filter kind: {node.kind}")
@@ -660,7 +659,7 @@ def _compile_note_filter(node: FilterNode, *, ctx: SearchContext) -> _Clause:
         )
 
     if node.kind == "prop":
-        prop_sql, prop_params = _prop_clause(node, alias="c")
+        prop_sql, prop_params = _prop_clause(node, ctx=ctx, alias="c")
         return _Clause(
             where=f"EXISTS (SELECT 1 FROM cards AS c WHERE c.nid = n.id AND ({prop_sql}))",
             params=prop_params,
@@ -768,7 +767,7 @@ def _is_clause(
     raise ValueError(f"Unsupported is: value: {value}")
 
 
-def _prop_clause(node: FilterNode, *, alias: str) -> tuple[str, list[SQLParam]]:
+def _prop_clause(node: FilterNode, *, ctx: SearchContext, alias: str) -> tuple[str, list[SQLParam]]:
     if node.kind != "prop":
         raise ValueError("prop clause requested for non-prop node")
 
@@ -776,9 +775,21 @@ def _prop_clause(node: FilterNode, *, alias: str) -> tuple[str, list[SQLParam]]:
         raise ValueError(f"Invalid operator: {node.operator}")
 
     prop_name, raw_threshold = node.value.split(":", 1)
-    column_name = _PROP_COLUMNS[prop_name]
     threshold = int(raw_threshold)
+    if prop_name == "due":
+        # Match rslib write_prop: use the original due value in filtered decks.
+        # Review/day-learn use day indices. Learn/preview store epoch seconds;
+        # SQLite integer division truncates toward zero relative to the next rollover.
+        due = f"COALESCE(NULLIF({alias}.odue, 0), {alias}.due)"
+        return (
+            "("
+            f"({alias}.queue IN (2, 3) AND {due} {node.operator} ?) OR "
+            f"({alias}.queue IN (1, 4) AND ({due} - ?) / 86400 {node.operator} ?)"
+            ")",
+            [ctx.due_day_index + threshold, ctx.next_day_at, threshold],
+        )
 
+    column_name = _PROP_COLUMNS[prop_name]
     return (f"{alias}.{column_name} {node.operator} ?", [threshold])
 
 
