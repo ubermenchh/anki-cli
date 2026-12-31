@@ -270,6 +270,49 @@ def test_find_card_and_note_ids_prop_filters(tmp_path: Path) -> None:
     assert store.find_notes("prop:lapses>1") == [102]
 
 
+def test_prop_due_uses_scheduling_days_for_cards_and_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = 86_400
+    today = 1000
+    monkeypatch.setattr(time, "time", lambda: today * day + 3600)
+    col = new_collection(tmp_path / "collection.anki2", crt=0)
+    for nid in range(1, 7):
+        col.insert_note(id=nid, fields=["Q", "A"])
+    col.insert_card(id=11, nid=1, queue=0, due=5)  # new card position
+    col.insert_card(id=12, nid=2, queue=2, type=2, due=today)
+    col.insert_card(id=13, nid=3, queue=3, type=1, due=today + 7)
+    col.insert_card(id=14, nid=4, queue=2, type=2, due=today + 8)
+    col.insert_card(id=15, nid=5, queue=2, type=2, due=1, odid=2, odue=today - 1)
+    col.insert_card(id=16, nid=6, queue=-1, type=2, due=today)
+    store = col.store(writable=False)
+
+    assert store.find_cards("prop:due<=7") == [12, 13, 15]
+    assert store.find_notes("prop:due=0") == [2]
+    assert store.find_cards("prop:due<0") == [15]
+    assert store.find_notes("prop:due=-1") == [5]
+    assert store.find_cards("prop:due>7") == [14]
+
+
+def test_prop_due_counts_intraday_steps_from_the_next_rollover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = 86_400
+    cutoff = 1001 * day
+    monkeypatch.setattr(time, "time", lambda: cutoff - 3600)
+    col = new_collection(tmp_path / "collection.anki2", crt=0)
+    for nid in range(1, 4):
+        col.insert_note(id=nid, fields=["Q", "A"])
+    col.insert_card(id=11, nid=1, queue=1, type=1, due=cutoff - 1)
+    col.insert_card(id=12, nid=2, queue=4, type=2, due=cutoff + day)
+    col.insert_card(id=13, nid=3, queue=1, type=1, due=cutoff, odue=cutoff - day)
+    store = col.store(writable=False)
+
+    assert store.find_cards("prop:due=0") == [11]
+    assert store.find_notes("prop:due>=1") == [2]
+    assert store.find_cards("prop:due=-1") == [13]
+
+
 def test_find_card_and_note_ids_is_buried(tmp_path: Path) -> None:
     store = _seed_store(tmp_path)
 

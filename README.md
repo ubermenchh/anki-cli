@@ -277,6 +277,7 @@ Filters follow Anki's own semantics:
 - `added:N` — cards created in the last N scheduling days (`added:1` = since the last rollover)
 - `flag:N`
 - `prop:ivl>N`, `prop:due>N`, `prop:reps>N`, `prop:lapses>N` (`<`, `<=`, `=`, `>=`, `>`)
+  - `prop:due` counts days relative to today. For example, `prop:due<0` finds overdue cards and `prop:due=0` finds cards due today. New cards are excluded.
 - `nid:ID`, `cid:ID`
 - bare text and quoted text (`"specific text"`); escape a literal colon as `\:`
 
