@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from anki_cli.cli.app import main
 from anki_cli.db.search_sql import SearchParseError
 from anki_cli.db.store import AnkiDirectStore
 from tests.conftest import new_collection
@@ -303,6 +306,62 @@ def test_tag_filter_matches_children_and_tag_none(tmp_path: Path) -> None:
     assert store.find_notes("tag:*") == [101, 102, 103, 104, 105, 106]
     assert store.find_notes("-tag:*") == []
     assert store.find_notes('"tag:a b"') == []
+
+
+def _wildcard_tag_store(tmp_path: Path) -> AnkiDirectStore:
+    return _make_store(
+        tmp_path,
+        decks=[(1, "Default")],
+        notes=[
+            (101, " ab cd ", "a\x1fb", 0),  # neither individual tag matches a*d
+            (102, " ad ", "a\x1fb", 0),
+            (103, " ABCD::child extra ", "a\x1fb", 0),
+            (104, " a_bcd ", "a\x1fb", 0),
+            (105, " a%cd ", "a\x1fb", 0),
+            (106, "", "a\x1fb", 0),
+            (107, " ab cd::child ", "a\x1fb", 0),  # not a child of a matching tag
+        ],
+        cards=[(n + 900, n, 1, 0, 0) for n in range(101, 108)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("tag:a*d", [102, 103, 104, 105]),
+        ("-tag:a*d", [101, 106, 107]),
+        ("tag:a_*d", [104]),  # SQLite LIKE's underscore remains literal
+        ("tag:a%*d", [105]),  # so does its percent sign
+        ("tag:a*d tag:extra", [103]),
+    ],
+)
+def test_tag_wildcard_matches_only_individual_tags(
+    tmp_path: Path, query: str, expected: list[int]
+) -> None:
+    store = _wildcard_tag_store(tmp_path)
+    assert store.find_notes(query) == expected
+    assert store.find_cards(query) == [n + 900 for n in expected]
+
+
+def test_cards_ids_cli_tag_wildcard_does_not_cross_tag_boundaries(tmp_path: Path) -> None:
+    store = _wildcard_tag_store(tmp_path)
+    result = CliRunner().invoke(
+        main,
+        [
+            "--backend",
+            "direct",
+            "--format",
+            "json",
+            "--col",
+            str(store.db_path),
+            "cards:ids",
+            "--query",
+            "tag:a*d",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["data"]["ids"] == [1002, 1003, 1004, 1005]
 
 
 def test_note_prefix_is_an_alias_for_notetype(tmp_path: Path) -> None:
