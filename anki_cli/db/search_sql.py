@@ -707,9 +707,25 @@ def _tag_clause(value: str) -> tuple[str, list[SQLParam]]:
     if " " in value:
         # A tag cannot contain a space, so nothing can match (rslib: false).
         return ("1=0", [])
-    # Deviation from rslib: its glob ``*`` is ``\S*`` and cannot span into the
-    # next tag; SQL ``%`` can, so ``tag:a*d`` also matches `` ab cd ``.
     pattern = _glob_to_like(value)
+    if "*" in value:
+        # rslib's glob cannot span into the next tag. Compare each tag
+        # separately: a LIKE on the whole space-delimited string would let
+        # ``tag:a*d`` match two unrelated tags ``ab cd`` (or ``ab cd::child``).
+        # Keep the simple anchored LIKE fast path for literal tag searches.
+        return (
+            "EXISTS ("
+            "WITH RECURSIVE tag_parts(tag, rest) AS ("
+            "SELECT '', TRIM(n.tags) || ' ' "
+            "UNION ALL "
+            "SELECT SUBSTR(rest, 1, INSTR(rest, ' ') - 1), "
+            "SUBSTR(rest, INSTR(rest, ' ') + 1) "
+            "FROM tag_parts WHERE rest != ''"
+            ") SELECT 1 FROM tag_parts WHERE tag != '' AND "
+            "(tag LIKE ? ESCAPE '\\' OR tag LIKE ? ESCAPE '\\')"
+            ")",
+            [pattern, f"{pattern}::%"],
+        )
     return (
         "(n.tags LIKE ? ESCAPE '\\' OR n.tags LIKE ? ESCAPE '\\')",
         [f"% {pattern} %", f"% {pattern}::%"],
