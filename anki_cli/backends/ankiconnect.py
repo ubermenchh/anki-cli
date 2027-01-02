@@ -94,6 +94,49 @@ def _retry_safe(payload: Mapping[str, Any]) -> bool:
     return action in _RETRY_SAFE_ACTIONS
 
 
+_DECK_CONFIG_FIELDS: dict[str, tuple[str | None, str]] = {
+    "new_per_day": ("new", "perDay"),
+    "reviews_per_day": ("rev", "perDay"),
+    "desired_retention": (None, "desiredRetention"),
+    "maximum_review_interval": ("rev", "maxIvl"),
+    "learn_steps": ("new", "delays"),
+    "relearn_steps": ("lapse", "delays"),
+}
+
+
+def _normalize_deck_config(config: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
+    out: dict[str, JSONValue] = {}
+    for key, (section, field) in _DECK_CONFIG_FIELDS.items():
+        source: Mapping[str, JSONValue] = config
+        if section is not None:
+            nested = config.get(section, {})
+            if not isinstance(nested, dict):
+                raise AnkiConnectProtocolError(f"getDeckConfig.{section} must be an object.")
+            source = nested
+        value = source.get(field)
+        if value is None:
+            value = [] if key in ("learn_steps", "relearn_steps") else 0
+        try:
+            if key in ("learn_steps", "relearn_steps"):
+                if not isinstance(value, list):
+                    raise ValueError
+                out[key] = [float(cast(Any, step)) for step in value]
+            elif key == "desired_retention":
+                out[key] = float(cast(Any, value))
+            else:
+                out[key] = int(cast(Any, value))
+        except (TypeError, ValueError) as exc:
+            raise AnkiConnectProtocolError(f"getDeckConfig contains invalid {key}.") from exc
+    return out
+
+
+def _tag_query(tag: str) -> str:
+    escaped = tag.replace("\\", "\\\\")
+    for char in ('"', "*", "_"):
+        escaped = escaped.replace(char, "\\" + char)
+    return f'tag:"{escaped}" -tag:"{escaped}::*"'
+
+
 class AnkiConnectBackend(AnkiBackend):
     supports_scheduler_introspection = False
 
@@ -426,7 +469,7 @@ class AnkiConnectBackend(AnkiBackend):
         normalized = name.strip()
         result = self._invoke("getDeckConfig", deck=normalized)
         config = self._as_json_object(result, "getDeckConfig")
-        return {"deck": normalized, "config": config}
+        return {"deck": normalized, "config": _normalize_deck_config(config)}
 
     def set_deck_config(
         self,
@@ -437,12 +480,25 @@ class AnkiConnectBackend(AnkiBackend):
         if not updates:
             return {"deck": normalized, "updated": False, "config": {}}
 
+        for key in updates:
+            if key.strip().lower() not in _DECK_CONFIG_FIELDS:
+                raise ValueError(f"Unsupported deck config key: {key}")
+
         raw_config = self._invoke("getDeckConfig", deck=normalized)
         config = self._as_json_object(raw_config, "getDeckConfig")
         for key, value in updates.items():
-            config[key] = value
-        self._invoke("saveDeckConfig", config=config)
-        return {"deck": normalized, "updated": True, "config": config}
+            section, field = _DECK_CONFIG_FIELDS[key.strip().lower()]
+            if section is None:
+                config[field] = value
+            else:
+                nested = config.get(section, {})
+                group = dict(self._as_json_object(nested, f"getDeckConfig.{section}"))
+                group[field] = value
+                config[section] = group
+        saved = self._invoke("saveDeckConfig", config=config)
+        if saved is not True:
+            raise AnkiConnectAPIError("saveDeckConfig", "AnkiConnect did not save the deck config.")
+        return {"deck": normalized, "updated": True, "config": _normalize_deck_config(config)}
 
     # Notetypes
     def _model_ids(self) -> dict[str, int]:
@@ -823,11 +879,15 @@ class AnkiConnectBackend(AnkiBackend):
         return [normalize_card(by_id[i]) for i in ids if i in by_id]
 
     def answer_card(self, card_id: int, ease: int) -> dict[str, JSONValue]:
+        if isinstance(ease, bool):
+            raise ValueError("ease must be 1, 2, 3, or 4.")
         if ease not in {1, 2, 3, 4}:
             raise AnkiConnectProtocolError("ease must be 1, 2, 3, or 4.")
 
         current = self._invoke("guiCurrentCard")
-        current_obj = self._as_json_object(current, "guiCurrentCard")
+        current_obj: dict[str, JSONValue] = (
+            {} if current is None else self._as_json_object(current, "guiCurrentCard")
+        )
         if "cardId" not in current_obj:
             raise AnkiConnectAPIError(
                 "guiCurrentCard",
@@ -968,7 +1028,7 @@ class AnkiConnectBackend(AnkiBackend):
     def get_tag_counts(self) -> list[dict[str, JSONValue]]:
         tags = sorted(self.get_tags(), key=str.lower)
         # One findNotes per tag, in a single request (was one request per tag).
-        counts = self._multi([("findNotes", {"query": f'tag:"{tag}"'}) for tag in tags])
+        counts = self._multi([("findNotes", {"query": _tag_query(tag)}) for tag in tags])
         return [
             {"tag": tag, "count": len(self._as_int_list(found, "findNotes"))}
             for tag, found in zip(tags, counts, strict=True)
@@ -979,7 +1039,16 @@ class AnkiConnectBackend(AnkiBackend):
         target = new_tag.strip()
         if not source or not target:
             raise ValueError("Both tags are required.")
-        ids = self.find_notes(f'tag:"{source}"')
+        if any(c.isspace() for c in source + target):
+            raise ValueError("Tags cannot contain whitespace.")
+        if source == target:
+            return {"from": source, "to": target, "updated": 0}
+        found = self.find_notes(_tag_query(source))
+        ids: list[int] = []
+        for note in self.get_notes(found):
+            tags = note.get("tags")
+            if isinstance(tags, list) and source in tags:
+                ids.append(self._as_int(note["id"], "notesInfo.noteId"))
         if not ids:
             return {"from": source, "to": target, "updated": 0}
         self._invoke("addTags", notes=ids, tags=target)
