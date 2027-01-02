@@ -228,7 +228,7 @@ def test_find_card_ids_supports_or_and_parentheses(tmp_path: Path) -> None:
     assert store.find_cards("(tag:spanish OR tag:french) is:new") == [1001]
 
 
-def test_quoted_keywords_are_text_in_card_and_note_search(tmp_path: Path) -> None:
+def test_quoted_and_escaped_keywords_are_text_in_card_and_note_search(tmp_path: Path) -> None:
     store = _make_store(
         tmp_path,
         decks=[(1, "Default")],
@@ -236,15 +236,16 @@ def test_quoted_keywords_are_text_in_card_and_note_search(tmp_path: Path) -> Non
             (101, "", "and\x1fet", 0),
             (102, "", "or\x1fou", 0),
             (103, "", "and not\x1fet pas", 0),
+            (104, "", "cat\x1fchat", 0),
         ],
-        cards=[(1001, 101, 1, 0, 0), (1002, 102, 1, 0, 0), (1003, 103, 1, 0, 0)],
+        cards=[(900 + nid, nid, 1, 0, 0) for nid in (101, 102, 103, 104)],
     )
 
     assert store.find_notes('"not"') == [103]
-    assert store.find_cards('-"or"') == [1001, 1003]
-    query = '("and" OR "or") AND NOT "not"'
-    assert store.find_notes(query) == [101, 102]
-    assert store.find_cards(query) == [1001, 1002]
+    assert store.find_cards('-"or"') == [1001, 1003, 1004]
+    for query in ('("and" OR "or") AND NOT "not"', r"(\and OR \or) AND NOT \not"):
+        assert store.find_notes(query) == [101, 102]
+        assert store.find_cards(query) == [1001, 1002]
 
 
 def test_find_note_and_card_ids_support_unary_not(tmp_path: Path) -> None:

@@ -128,12 +128,12 @@ def tokenize(query: str) -> list[Token]:
             continue
 
         start = i
-        term, i, separator, was_quoted = _read_term(query, i)
+        term, i, separator, quoted_or_escaped = _read_term(query, i)
         if not term:
             continue
 
         upper = term.upper()
-        if was_quoted:
+        if quoted_or_escaped:
             kind: TokenKind = "TERM"
         elif upper == "OR":
             kind = "OR"
@@ -299,19 +299,19 @@ class _Parser:
 
 
 def _read_term(query: str, start: int) -> tuple[str, int, int | None, bool]:
-    """Read one term; return ``(text, end, separator, was_quoted)``.
+    """Read one term, returning ``(text, end, separator, quoted_or_escaped)``.
 
     ``separator`` is the index in ``text`` of the first colon that was not
     backslash-escaped (quotes do not protect a colon, matching Anki, where
     ``"deck:My Deck"`` is still a deck search and only ``\\:`` is literal).
-    A quoted segment prevents the term from becoming a boolean operator.
+    A quoted segment or backslash escape prevents the term from becoming a boolean operator.
     """
     i = start
     length = len(query)
     out: list[str] = []
     out_len = 0
     separator: int | None = None
-    was_quoted = False
+    quoted_or_escaped = False
 
     while i < length:
         ch = query[i]
@@ -320,7 +320,7 @@ def _read_term(query: str, start: int) -> tuple[str, int, int | None, bool]:
             break
 
         if ch in {"'", '"'}:
-            was_quoted = True
+            quoted_or_escaped = True
             quoted, i, quoted_sep = _read_quoted(query, i)
             if separator is None and quoted_sep is not None:
                 separator = out_len + quoted_sep
@@ -329,6 +329,7 @@ def _read_term(query: str, start: int) -> tuple[str, int, int | None, bool]:
             continue
 
         if ch == "\\" and i + 1 < length:
+            quoted_or_escaped = True
             out.append(query[i + 1])
             out_len += 1
             i += 2
@@ -340,7 +341,7 @@ def _read_term(query: str, start: int) -> tuple[str, int, int | None, bool]:
         out_len += 1
         i += 1
 
-    return "".join(out), i, separator, was_quoted
+    return "".join(out), i, separator, quoted_or_escaped
 
 
 def _read_quoted(query: str, start: int) -> tuple[str, int, int | None]:

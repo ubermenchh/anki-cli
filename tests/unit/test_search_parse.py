@@ -40,6 +40,11 @@ from anki_cli.db.search_sql import (
         ("'OR'", FilterNode(kind="text", value="OR")),
         ('"And"', FilterNode(kind="text", value="And")),
         ('n"ot"', FilterNode(kind="text", value="not")),
+        ('"no"t', FilterNode(kind="text", value="not")),
+        # Escaping any letter also keeps the keyword literal.
+        (r"\not", FilterNode(kind="text", value="not")),
+        (r"\OR", FilterNode(kind="text", value="OR")),
+        (r"a\nd", FilterNode(kind="text", value="and")),
         # Prefix is case-insensitive; Anki's ``note:`` spelling is accepted.
         ("Deck:X", FilterNode(kind="deck", value="X")),
         ("NOTE:Basic", FilterNode(kind="notetype", value="Basic")),
