@@ -404,6 +404,8 @@ def test_add_remove_tags_and_rename_tag(
     rename_calls: list[tuple[str, dict[str, Any]]] = []
 
     def fake_invoke_rename(action: str, **params: Any) -> Any:
+        if action == "notesInfo":
+            return [{"noteId": i, "tags": ["old"]} for i in params["notes"]]
         rename_calls.append((action, params))
         return None
 
@@ -439,8 +441,16 @@ def test_get_tag_counts_sorts_and_counts_in_one_request(
             "multi",
             {
                 "actions": [
-                    {"action": "findNotes", "version": 6, "params": {"query": 'tag:"Alpha"'}},
-                    {"action": "findNotes", "version": 6, "params": {"query": 'tag:"beta"'}},
+                    {
+                        "action": "findNotes",
+                        "version": 6,
+                        "params": {"query": 'tag:"Alpha" -tag:"Alpha::*"'},
+                    },
+                    {
+                        "action": "findNotes",
+                        "version": 6,
+                        "params": {"query": 'tag:"beta" -tag:"beta::*"'},
+                    },
                 ]
             },
         )

@@ -324,13 +324,23 @@ def test_get_deck_config_success(
 
     def fake_invoke(action: str, **params: Any) -> Any:
         calls.append((action, params))
-        return {"new_per_day": 30}
+        return {"new": {"perDay": 30}}
 
     monkeypatch.setattr(backend, "_invoke", fake_invoke)
 
     out = backend.get_deck_config("  Default  ")
 
-    assert out == {"deck": "Default", "config": {"new_per_day": 30}}
+    assert out == {
+        "deck": "Default",
+        "config": {
+            "new_per_day": 30,
+            "reviews_per_day": 0,
+            "desired_retention": 0.0,
+            "maximum_review_interval": 0,
+            "learn_steps": [],
+            "relearn_steps": [],
+        },
+    }
     assert calls == [("getDeckConfig", {"deck": "Default"})]
 
 
@@ -351,21 +361,28 @@ def test_set_deck_config_merges_and_saves(
     def fake_invoke(action: str, **params: Any) -> Any:
         calls.append((action, params))
         if action == "getDeckConfig":
-            return {"new_per_day": 20, "reviews_per_day": 200}
-        return None
+            return {"new": {"perDay": 20}, "rev": {"perDay": 200}}
+        return True
 
     monkeypatch.setattr(backend, "_invoke", fake_invoke)
 
-    out = backend.set_deck_config(" Default ", {"new_per_day": 40, "x": "y"})
+    out = backend.set_deck_config(" Default ", {"new_per_day": 40})
 
     assert out == {
         "deck": "Default",
         "updated": True,
-        "config": {"new_per_day": 40, "reviews_per_day": 200, "x": "y"},
+        "config": {
+            "new_per_day": 40,
+            "reviews_per_day": 200,
+            "desired_retention": 0.0,
+            "maximum_review_interval": 0,
+            "learn_steps": [],
+            "relearn_steps": [],
+        },
     }
     assert calls == [
         ("getDeckConfig", {"deck": "Default"}),
-        ("saveDeckConfig", {"config": {"new_per_day": 40, "reviews_per_day": 200, "x": "y"}}),
+        ("saveDeckConfig", {"config": {"new": {"perDay": 40}, "rev": {"perDay": 200}}}),
     ]
 
 
